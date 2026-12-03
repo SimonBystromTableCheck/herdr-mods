@@ -10,7 +10,11 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 if [[ "${1:-}" != "--overwrite" ]]; then
   python3 "$REPO/tools/guard.py" check "$REPO" "$HOME_DIR" || exit 1
 fi
-EXCLUDES=(--exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store --exclude '*.error' --exclude node_modules --exclude '.handoff-*' --exclude __pycache__ --exclude .cache.json)
+# Generated files, and data a mod may keep in its folder (databases, logs, transcripts, secrets): never published.
+# tools/guard.py skips the same names.
+EXCLUDES=(--exclude gpui-kit.d.ts --exclude jsconfig.json --exclude .DS_Store --exclude '*.error' --exclude node_modules --exclude '.handoff-*' --exclude __pycache__ --exclude .cache.json
+  --exclude '*.sqlite' --exclude '*.sqlite-*' --exclude '*.db' --exclude '*.jsonl' --exclude '*.log' --exclude '*.pyc' --exclude '.env' --exclude '*.env' --exclude '*.bak' --exclude '*.bak-*')
+CLAUDE_SKILLS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 
 while read -r item kind rest; do
   [[ -z "$item" || "$item" == \#* ]] && continue
@@ -18,6 +22,12 @@ while read -r item kind rest; do
   for word in $rest; do
     case "$word" in
       keys) ;;
+      skill:*)
+        name="${word#skill:}"
+        [[ -d "$CLAUDE_SKILLS/$name" ]] || { echo "missing skill: $name" >&2; exit 1; }
+        mkdir -p "$REPO/$item/skills/$name"
+        rsync -a --delete "${EXCLUDES[@]}" "$CLAUDE_SKILLS/$name/" "$REPO/$item/skills/$name/"
+        ;;
       layout:*)
         name="${word#layout:}"
         mkdir -p "$REPO/$item/layouts"

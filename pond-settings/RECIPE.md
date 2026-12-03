@@ -17,7 +17,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/pond-settings". W
 It reaches the network: it fetches `versions.json` from raw.githubusercontent.com. Updates and
 installs start Claude (`claude`) in a new tab, only after you confirm.
 
-**Version:** 1.0.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.1.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** it lists itself: when a newer pond-settings is out, its own row shows Update. Or tell
 your Herdr agent "update my herdr mods"; it follows `UPDATE.md`, installed in the mod folder. By hand:
@@ -97,6 +97,11 @@ A 640×600 dialog on `popover`:
 - Offline, Check now shows "Couldn't check: …" in the `blocked` color.
 
 ## Changes
+
+### 1.1.0 (2026-12-03)
+
+- Checks read `versions.json` at main's current commit (GitHub's raw cache served a stale copy for minutes after a push), falling back to main when the API refuses; the footer shows the commit.
+- An installed copy newer than the published one shows "Ahead · unpublished" instead of nothing.
 
 ### 1.0.0 (2026-11-26)
 

@@ -44,7 +44,7 @@ Each item is a folder laid out like `~/.config/herdr-app`, as on herdr.dev:
 - Personal paths (`/Users/...`), tokens, account names, work repo or branch names, in code, docs
   or screenshots (a `preview.png` must not show terminal content or work repos).
 - Third-party mods (gitview and the like): link to them instead.
-- `machine/`: the maintainer's own keys and settings.
+- `machine/`: the maintainer's own keys and settings, local only (git-ignored, never published).
 
 ## In the pull request
 

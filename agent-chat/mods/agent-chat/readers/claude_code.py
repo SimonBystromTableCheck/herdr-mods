@@ -26,14 +26,19 @@ def claude_call(name, inp):
     if name in ("Bash", "PowerShell"): return {"k": "shell", "d": short(inp.get("command"), 400)}
     if name == "Read":
         fp = str(inp.get("file_path", ""))
-        return {"k": "image" if re.search(r"\.(png|jpe?g|gif|webp)$", fp, re.I) else "read", "d": leaf(fp)}
+        if re.search(r"\.(png|jpe?g|gif|webp)$", fp, re.I): return {"k": "image", "d": leaf(fp), "p": fp}
+        return {"k": "read", "d": leaf(fp)}
     if name in ("Edit", "MultiEdit", "Write"): return claude_edit(name, inp)
     if name == "NotebookEdit": return {"k": "edit", "d": leaf(inp.get("notebook_path")), "n": 1}
     if name in ("Grep", "Glob"): return {"k": "search", "d": short(inp.get("pattern"), 200)}
     if name == "WebFetch": return {"k": "web", "d": short(inp.get("url"), 200)}
     if name == "WebSearch": return {"k": "web", "d": short(inp.get("query"), 200)}
-    if name in ("Agent", "Task"): return {"k": "agent", "d": short(inp.get("description"), 200)}
-    if name in ("TodoWrite", "TaskCreate", "TaskUpdate"): return {"k": "todo", "d": ""}
+    if name in ("Agent", "Task"): return {"k": "agent", "d": short(inp.get("description"), 200), "t": short(inp.get("subagent_type") or "", 80)}
+    if name == "TodoWrite":
+        todos = [t for t in (inp.get("todos") or []) if isinstance(t, dict)]
+        return {"k": "todo", "d": "", "todos": [{"t": short(t.get("content"), 160), "s": str(t.get("status", "")), "a": short(t.get("activeForm"), 160)} for t in todos[:40]]}
+    if name == "TaskCreate": return {"k": "todo", "d": "", "task": {"t": short(inp.get("subject"), 160), "a": short(inp.get("activeForm"), 160)}}
+    if name == "TaskUpdate": return {"k": "todo", "d": "", "update": {"id": str(inp.get("taskId", "")), "s": str(inp.get("status", "")), "t": short(inp.get("subject"), 160) if inp.get("subject") else ""}}
     if name == "Skill": return {"k": "other", "d": "Skill \u00b7 " + str(inp.get("skill", ""))}
     if name.startswith("mcp__"): return {"k": "other", "d": name[5:].replace("__", " \u00b7 ")}
     return {"k": "other", "d": name}
@@ -260,6 +265,13 @@ def claude_entry(o):
             add_tick(at, prompt=bool(texts))
             return
         m = o.get("message") or {}
+        if o.get("isApiErrorMessage"):
+            # Claude Code gave up on a request: its stand-in reply is the error, drawn as one (phase error:<kind>:<status>).
+            kind = re.sub(r"[^\w-]", "", str(o.get("error") or "unknown"))
+            status = o.get("apiErrorStatus")
+            text = "\n".join(str(c.get("text") or "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text")
+            add_message("assistant", "error:%s:%s" % (kind, status if isinstance(status, int) else ""), text or "API error")
+            return
         add_tick(at, mid=m.get("id"), out=(m.get("usage") or {}).get("output_tokens"))
         for c in content or []:
             if not isinstance(c, dict): continue

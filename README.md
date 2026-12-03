@@ -39,8 +39,8 @@ Which version you have: `"version"` in `~/.config/herdr-app/mods/<name>/mod.json
 
 | Layout | Version | |
 | --- | --- | --- |
-| [pond](pond/) | 1.13.2 | Herdr's main layout with my own tabs, agents and files panels, and git, skills, todos, servers, remote-checker, Claude profiles, Find (workbench) and Notes panels on the right |
-| [pond-tree](pond-tree/) | 1.1.6 | Pond with one machine → space → agent tree in the sidebar, pinned panel cards, usage cards, a Chat / Terminal view of each agent and the panels in a hamburger menu. Built on [Anthony Chapé's herdr-pond](https://github.com/anthonychape-tc/herdr-pond) and [azaeldrm's Harness](https://github.com/azaeldrm/harns-layout) |
+| [pond](pond/) | 1.13.3 | Herdr's main layout with my own tabs, agents and files panels, and git, skills, todos, servers, remote-checker, Claude profiles, Find (workbench) and Notes panels on the right |
+| [pond-tree](pond-tree/) | 1.2.0 | Pond with one machine → space → agent tree in the sidebar, pinned panel cards, usage cards, a Chat / Terminal view of each agent and the panels in a hamburger menu. Built on [Anthony Chapé's herdr-pond](https://github.com/anthonychape-tc/herdr-pond) and [azaeldrm's Harness](https://github.com/azaeldrm/harns-layout) |
 
 ## Mods
 
@@ -55,15 +55,16 @@ Which version you have: `"version"` in `~/.config/herdr-app/mods/<name>/mod.json
 | [pond-agents](pond-agents/) | 1.4.0 | Herdr's agents list with a pixel duck per agent that acts out its status, grouped by space with each space's color, plus the Claude context bar and model; swap figures per space (emoji, your pictures) |
 | [pond-files](pond-files/) | 1.1.3 | Herdr's Files panel with focus, vim keys and a key bar |
 | [pond-tabs](pond-tabs/) | 1.6.1 | Herdr's tab bar with Git, Skills, Todos, Servers, GH, Claude account and Find panel buttons, reorderable by drag (needs those mods), or all in a hamburger dropdown |
-| [pond-profiles](pond-profiles/) | 1.5.1 | Claude Code accounts (claude.ai or a gateway) and versions via cvm/cvp: switch, pin per folder, usage limits, updates, agent-router models; with a setup wizard and a one-click update of the panel itself |
+| [pond-profiles](pond-profiles/) | 1.6.0 | Claude Code accounts (claude.ai or a gateway) and versions via cvm/cvp: switch, pin per folder, usage limits, updates, agent-router models; with a setup wizard and a one-click update of the panel itself |
 | [workbench](workbench/) | 1.0.1 | an IDE-style Find panel: search across files, mass find & replace with a preview, go to file, format with the repo's own tools (commit hooks, VS Code settings, installed formatters) and delete duplicate lines, with an editable file view |
 | [notes](notes/) | 1.1.0 | an Obsidian vault panel: a note per repo and branch with its todos, find by name or text, links and backlinks, edit in nvim, a `feature-todo` helper for agents, and a setup screen that installs Obsidian / ripgrep and picks or creates the vault |
-| [pond-settings](pond-settings/) | 1.0.0 | every layout and mod you have from here in one dialog: installed vs latest, update one or all, and install other layouts to try |
+| [pond-settings](pond-settings/) | 1.1.0 | every layout and mod you have from here in one dialog: installed vs latest, update one or all, and install other layouts to try |
 | [pond-pins](pond-pins/) | 1.0.1 | pinned panels as small cards in a carousel above the agents (`pond-tree`; pin them from pond-tabs' dropdown) |
-| [pond-chrome](pond-chrome/) | 1.1.0 | the sidebar's header (logo, session history, search, fold to a rail) and footer (Settings, Add machine, Pond settings, token usage); from herdr-pond / Harness |
-| [pond-sidebar](pond-sidebar/) | 1.2.2 | one machine → space → agent tree with Pond figures, context bars, Claude account and model, machine stats and token usage; from herdr-pond / Harness |
-| [pond-usage](pond-usage/) | 1.0.0 | usage cards at the bottom of the sidebar for the Claude accounts you pin in the Claude panel (needs pond-profiles) |
-| [agent-chat](agent-chat/) | 1.2.2 | a chat view of an agent's terminal (Claude Code, Codex, OpenCode, Pi): messages, steps, diagrams, a composer, a Chat / Terminal switch and Send to Notes; from herdr-pond / Harness |
+| [pond-chrome](pond-chrome/) | 1.2.0 | the sidebar's header (logo, session history, search, fold to a rail) and footer (Settings, Add machine, Pond settings, token usage, and a Routing button when [pond-routing](pond-routing/) is installed); from herdr-pond / Harness |
+| [pond-sidebar](pond-sidebar/) | 1.2.3 | one machine → space → agent tree with Pond figures, context bars, Claude account and model, machine stats and token usage; from herdr-pond / Harness |
+| [pond-usage](pond-usage/) | 1.0.1 | usage cards at the bottom of the sidebar for the Claude accounts you pin in the Claude panel (needs pond-profiles) |
+| [agent-chat](agent-chat/) | 1.3.0 | a chat view of an agent's terminal (Claude Code, Codex, OpenCode, Pi): messages, steps, diagrams, a composer, a Chat / Terminal switch, Send to Notes, and routed briefs (`#tags` that hand stages to cheaper subagents, a live Route card with Stop per subagent; offers to set up routing itself); from herdr-pond / Harness |
+| [pond-routing](pond-routing/) | 1.1.0 | the Routing window for agent-chat's routed briefs: hits and misses over time, every route with its subagents and models, a Tags editor, a Claude coach; ships the lead's `/route` Claude Code skill |
 | [pond-history](pond-history/) | 1.0.0 | Session history: every Claude Code session by project, filter and search, resume or fork it in a new tab, vim keys; by [Anthony Chapé](https://github.com/anthonychape-tc/herdr-pond), published with his permission |
 | [space-editor](space-editor/) | 1.0.0 | Edit space: rename a space and give it a theme colour and an icon (Lucide symbols or program logos), shown in pond-sidebar's tree |
 
@@ -79,9 +80,9 @@ versions, recipes and what to keep out. Bugs and ideas: open an issue.
 The live copies are in `~/.config/herdr-app` (Herdr hot-reloads from there, and not through symlinks).
 This repo is a snapshot of them:
 
-- `./sync.sh`: copies the mods and layouts listed in `items.conf` from the config into their item folders, and `keys.json` / `settings.json` into `machine/`. Then `tools/stamp.py` adds `"source"` to each published `mod.json` and layout, copies `tools/UPDATE.md` into every mod folder and writes `versions.json`; none of that touches the live config.
+- `./sync.sh`: copies the mods and layouts listed in `items.conf` from the config into their item folders, the Claude Code skills an item lists (`skill:<name>`) from `~/.claude/skills`, and `keys.json` / `settings.json` into `machine/` (git-ignored: local only, never published). Mod folders' own data (`*.sqlite`, `*.jsonl`, `*.log`, `.env`, …) is never copied. Then `tools/stamp.py` adds `"source"` to each published `mod.json` and layout, copies `tools/UPDATE.md` into every mod folder and writes `versions.json`; none of that touches the live config.
 - `sync.sh` never undoes a merged pull request: `tools/guard.py` remembers what each sync wrote (`.git/herdr-sync-manifest.json`, local) and stops when a file changed in the repo since then and differs from the live config. Install the change into `~/.config/herdr-app` and sync again, or `./sync.sh --overwrite` to replace it on purpose.
 - `tools/stamp.py` also stops the sync when a published layout shows a mod that's neither published here nor Herdr's own (cut it with `PRIVATE`, or swap the node with `REPLACE`), or when an item's files changed since the last commit but its `"version"` didn't.
-- `./install.sh [--machine]`: copies everything back into `~/.config/herdr-app` on a new machine; `--machine` also installs `machine/*.json` (old ones kept as `*.bak-<time>`).
+- `./install.sh [--machine]`: copies everything back into `~/.config/herdr-app` on a new machine, and items' skills into `~/.claude/skills`; `--machine` also installs a local `machine/*.json` (old ones kept as `*.bak-<time>`).
 - New mod to publish: add a line to `items.conf`, run `./sync.sh`, write its `RECIPE.md`.
 - Changed an item: bump `"version"` in its live `mod.json` (or layout root) — patch for fixes, minor for new behaviour, major when it needs the person to redo something (keys, layout, settings) — add a `### x.y.z (date)` entry to its recipe's Changes, and update the version here.

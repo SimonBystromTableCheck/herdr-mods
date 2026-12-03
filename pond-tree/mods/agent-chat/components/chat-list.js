@@ -8,6 +8,7 @@ const FADE = 32;
 const TAIL = FADE;
 const MEASURE_AT_ONCE = 12;
 const SETTLE_AT_ONCE = 16;
+const RESIZE_SETTLE = 200;   // ms the width must be still before rows are measured again
 
 /**
  * A fade as tall as FADE from clear to the page's `color`, towards the bottom edge (`down`) or the top one: a step per
@@ -20,6 +21,16 @@ function fade(color, down) {
 }
 const TURN_GAP = 32;
 /** Room kept right of a narrow column for the navigator: its 34 px plus a gap (main.js decides when). */
+// One row that throws must not blank every visible row with it: show its error in its place instead.
+function safeRow(row, m, t) {
+  try { return row(m); }
+  catch (e) {
+    console.log(`chat row ${m?.kind ?? "?"} ${m?.key ?? ""} failed: ${e?.stack || e}`);
+    return div().w_full().p(8).rounded(6).border_1().border_color(t.blocked).text_size(12).text_color(t.blocked)
+      .whitespace_normal().child(`This ${m?.kind ?? "row"} could not be drawn: ${e?.message || e}`);
+  }
+}
+
 export const NAV_LANE = 40;
 
 /** One of the person's own messages (a bubble). */
@@ -28,11 +39,12 @@ const mine = m => m?.kind === "message" && m.role === "user";
 /** What a row says, for searching: a message's text, a command group's commands and files. */
 function rowText(m) {
   if (m.text) return m.text;
-  if (m.calls) return m.calls.map(c => `${c.d ?? ""} ${c.k === "think" ? c.o ?? "" : ""}`).join("\n");
+  if (m.kind === "web") return "";                       // its group's row matches already
+  if (m.calls) return m.calls.map(c => `${c.d ?? ""} ${c.k === "think" || c.k === "say" ? c.o ?? "" : ""}`).join("\n");
   if (m.call) return `${m.call.d ?? ""}\n${m.call.o ?? ""}`;
   return "";
 }
-const gapBefore = m => m.turnGap ? TURN_GAP : m.kind === "copy" || m.kind === "diagram-tools" ? 4 : m.kind === "step" ? 0 : 10;
+const gapBefore = m => m.turnGap ? TURN_GAP : m.kind === "agents-part" && !m.first ? 0 : m.kind === "copy" || m.kind === "diagram-tools" || m.kind === "files" || m.kind === "web" ? 4 : m.kind === "step" ? 0 : 10;
 
 export class ChatList {
   /** The conversation's scrolling list: row heights, measuring, and staying at the newest message. */
@@ -44,6 +56,15 @@ export class ChatList {
     this.heights = {}; this.changedAt = {}; this.lastHeight = {}; this.measuredAt = "";
     this.listH = 0; this.sig = ""; this.settledSig = "";
     this.searching = false; this.query = ""; this.hit = -1; this.hits = []; this.rows = [];
+  }
+
+  /**
+   * The pending message (main.js withPending) became the logged one, under another key: that row's first size is the
+   * pending row's measured height, for a few seconds, rather than a 40 px guess that jumps once it's measured.
+   */
+  inheritHeight(key) {
+    const h = key ? this.heights[key] : null;
+    if (h) this.inherited = { h, at: Date.now() };
   }
 
   /** Scrolls row `i` into view and stops following the newest message. */
@@ -125,8 +146,8 @@ export class ChatList {
     const anyMine = this.rows.some(mine), down = !this.following && !this.needsScroll && canJump;
     return h_flex().absolute().bottom(10).right(14).child(
       v_flex().p(3).gap(2).rounded(17).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_md()
-        .when(anyMine, el => el.child(btn("mine-prev", "chevron-up", "Your previous message", cx => this.jumpMine(-1, cx)))
-          .child(btn("mine-next", "chevron-down", "Your next message", cx => this.jumpMine(1, cx))))
+        .when(anyMine, el => el.child(btn("mine-prev", "chevron-up", "Your previous message (⌃⇧↑)", cx => this.jumpMine(-1, cx)))
+          .child(btn("mine-next", "chevron-down", "Your next message (⌃⇧↓)", cx => this.jumpMine(1, cx))))
         .child(btn("chat-search-open", "search", "Search this chat (⌘F)", cx => this.openSearch(cx)))
         .when(down, el => el.child(div().id("jump-bottom").size(28).flex().items_center().justify_center().rounded(14).cursor_pointer()
           .bg(t.foreground).text_color(t.background).hover(s => s.opacity(0.85)).tooltip("Back to the newest message")
@@ -177,7 +198,7 @@ export class ChatList {
   }
 
   /** The list's body and its off-screen measurer (null when nothing needs measuring). */
-  render(cx, { rows, empty, t, inner, gutter = 0, zoom, heightKey, waitsFor, row, onItemClick, canJump, beforeScroll }) {
+  render(cx, { rows, empty, t, inner, gutter = 0, zoom, heightKey, waitsFor, row, onItemClick, canJump, beforeScroll, overlay }) {
     this.isEmpty = empty;
     if (rows !== this.rows) { this.rows = rows; if (this.searching) this.findHits(); }
     // Never leave the conversation hidden: settling normally ends in about a second, but a measure or a scroll that
@@ -190,8 +211,17 @@ export class ChatList {
       }
     } else this.settleAt = 0;
     const measuredAt = `${inner}@${window.rem_size()}`;
-    if (measuredAt !== this.measuredAt) { this.heights = {}; this.changedAt = {}; this.lastHeight = {}; this.measuredAt = measuredAt; }
-    const unmeasured = rows.filter(m => !(heightKey(m) in this.heights)).slice(-MEASURE_AT_ONCE);
+    // A new width: every row is measured again, but not while it keeps changing (a side panel being dragged). Re-drawing
+    // up to MEASURE_AT_ONCE + SETTLE_AT_ONCE rows off screen on every step, each landing as another full render, overran
+    // the view's render limit ("This view could not be re-rendered"). Until the width is still for RESIZE_SETTLE, rows
+    // keep their last heights (lastHeight is kept for that), then they're measured once.
+    if (measuredAt !== this.measuredAt) {
+      this.heights = {}; this.changedAt = {}; this.measuredAt = measuredAt; this.resizedAt = Date.now();
+      const token = this.resizeToken = (this.resizeToken ?? 0) + 1;
+      try { cx.timer.after(RESIZE_SETTLE + 20, cx => { if (this.resizeToken === token) cx.notify(); }); } catch {}
+    }
+    const resizing = Date.now() - (this.resizedAt ?? 0) < RESIZE_SETTLE;
+    const unmeasured = resizing ? [] : rows.filter(m => !(heightKey(m) in this.heights)).slice(-MEASURE_AT_ONCE);
     const now = Date.now();
     // Rows measured in the last 2 s are measured again, as their height can still change (an image loading, text
     // reflowing), but only those on or near the screen and at most SETTLE_AT_ONCE: after a resize or a switch every row
@@ -199,12 +229,14 @@ export class ChatList {
     // could not be re-rendered"). A row further away gets measured again when it changes or the width does.
     const from = Math.max(0, this.visibleStart - 4), to = Math.min(rows.length, Math.max(this.visibleEnd, from + 1) + 4);
     const settling = [];
-    for (let i = to - 1; i >= from && settling.length < SETTLE_AT_ONCE; i--) {
+    for (let i = to - 1; !resizing && i >= from && settling.length < SETTLE_AT_ONCE; i--) {
       const k = heightKey(rows[i]);
       if (k in this.heights && now - (this.changedAt[k] ?? 0) < 2000) settling.push(rows[i]);
     }
     const pending = [...settling, ...unmeasured];
-    const sizes = rows.map(m => (this.heights[heightKey(m)] ?? this.lastHeight[m.key] ?? 40) + gapBefore(m));
+    let lastMine = -1;
+    if (this.inherited && Date.now() - this.inherited.at < 5000) for (let i = rows.length - 1; i >= 0; i--) if (mine(rows[i])) { lastMine = i; break; }
+    const sizes = rows.map((m, i) => (this.heights[heightKey(m)] ?? this.lastHeight[m.key] ?? (i === lastMine ? this.inherited.h : 40)) + gapBefore(m));
     let bottom = rows.length;
     for (let h = 0; bottom > 0 && h < (this.listH || 900) + 240; ) h += sizes[--bottom];
     const near = rows.slice(bottom);
@@ -234,12 +266,13 @@ export class ChatList {
         const out = [];
         for (let i = range.start; i < range.end; i++)
           out.push(i < rows.length
-            ? h_flex().w_full().justify_center().pl(24).pr(24 + gutter).pt(gapBefore(rows[i])).child(div().w_full().max_w(COLUMN).child(row(rows[i])))
+            ? h_flex().w_full().justify_center().pl(24).pr(24 + gutter).pt(gapBefore(rows[i])).child(div().w_full().max_w(COLUMN).child(safeRow(row, rows[i], t)))
             : div().w_full().h(TAIL));
         return out;
       }).track_scroll(this.scroll).on_item_click(onItemClick).size_full())
       .when(this.above, el => el.child(fade(t.background, false)))
       .child(fade(t.background, true))
+      .when(!empty && Boolean(overlay), el => { const o = overlay(); return o ? el.child(o) : el; })
       .when(!empty && (this.above || !this.following || this.searching), el => el.child(this.navigator(t, canJump)))
       .when(this.searching, el => el.child(this.searchBar(t)));
     const measure = pending.length === 0 ? null : v_flex().id("herdr-chat-measure").absolute().top(0).left(-20000).w(inner)
@@ -255,7 +288,7 @@ export class ChatList {
               cx.timer.after(2100, cx => cx.notify());
             }
           })
-          .child(row(m));
+          .child(safeRow(row, m, t));
       }));
     return { body, measure };
   }

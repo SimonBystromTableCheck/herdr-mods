@@ -1,11 +1,30 @@
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { COLUMN, icon, mono, disclosure, bubble, clock } from "./primitives.js";
 import { tokens } from "../model/runs-with.js";
 import { SENT_DIR, previewFile } from "../images.js";
-import { KINDS, STEP, summary, stepText } from "../model/transcript.js";
+import { KINDS, STEP, summary, stepText, webUrl } from "../model/transcript.js";
 import { diagramFor } from "../diagrams.js";
 import { gitEvents } from "../model/git.js";
+import { routeTags, routeStatus } from "./agents-card.js";
+import { receiptView } from "./receipt.js";
+import { errorPhase, describeError } from "../model/api-error.js";
+import { thumbFor } from "../thumbs.js";
+import { splitSent } from "../model/pastes.js";
+
+/** Tooltip text wrapped to about `n` characters a line (a tooltip can't be given a width). */
+function wrapTip(s, n = 64) {
+  return String(s ?? "").split("\n").map(line => {
+    if (line.length <= n) return line;
+    const out = [];
+    let cur = "";
+    for (const w of line.split(" ")) {
+      if (cur && (cur + " " + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
+    }
+    if (cur) out.push(cur);
+    return out.join("\n");
+  }).join("\n");
+}
 
 /**
  * A code block in a box titled with its language; with `copied` set (true once copied), a copy icon sits at the top
@@ -33,7 +52,7 @@ function codeRow(m, { t, copied }) {
  */
 function toolButton(t, id, glyph, done, busy, tip, bordered = true, size = 28) {
   return div().id(id).w(size === 28 ? TOOL_BUTTON : size).h(size).flex_none().flex().items_center().justify_center().rounded(size === 28 ? 8 : 6)
-    .when(bordered, el => el.border_1().border_color(t.border)).hover(s => s.bg(t.raised)).tooltip(busy ? "Copying…" : done ? "Copied" : tip)
+    .when(bordered, el => el.border_1().border_color(t.border)).hover(s => s.bg(t.raised)).tooltip(wrapTip(busy ? "Copying…" : done ? "Copied" : tip))
     .child(icon(done ? "check" : glyph, size === 28 ? 14 : 13, done || busy ? t.foreground : t.muted));
 }
 
@@ -54,16 +73,16 @@ export const NOTES_BUTTON = 112, NOTES_SENT = 58, NOTES_GAP = 8;
 
 function copyRow(m, { t, copied, notesSent }) {
   const done = copied === m.key, saved = notesSent === m.key, s = m.stats;
-  const stat = (glyph, text, tip) => h_flex().id(`st-${glyph}-${m.key}`).gap(5).items_center().tooltip(tip)
+  const stat = (glyph, text, tip) => h_flex().id(`st-${glyph}-${m.key}`).gap(5).items_center().tooltip(wrapTip(tip))
     .child(icon(glyph, 12, t.dim)).child(div().text_size(11.5).text_color(t.dim).child(text));
   const send = h_flex().id(`notes-${m.key}`).w(saved ? NOTES_SENT : NOTES_BUTTON).h(24).flex_none().gap(5).items_center().justify_center().rounded(6)
     .cursor_pointer().hover(el => el.bg(t.hover))
-    .tooltip(saved ? "Saved in the branch's note in your vault" : "Save this message to the branch's note in your vault")
+    .tooltip(wrapTip(saved ? "Saved in the branch's note in your vault" : "Save this message to the branch's note in your vault"))
     .child(icon(saved ? "check" : "notes", 12, saved ? t.foreground : t.muted))
     .child(div().truncate().text_size(11.5).text_color(saved ? t.foreground : t.muted).child(saved ? "Sent" : "Send to Notes"));
   const copy = toolButton(t, `copy-${m.key}`, "copy", done, false, m.prompt ? "Copy your message" : "Copy the response", false, 24);
   if (m.prompt) return h_flex().id(`copy-row-${m.key}`).w_full().h(24).gap(8).items_center().justify_end()
-    .when(Boolean(m.at), el => el.child(div().id(`at-${m.key}`).text_size(11.5).text_color(t.dim).tooltip(new Date(m.at * 1000).toLocaleString()).child(sentAt(m.at))))
+    .when(Boolean(m.at), el => el.child(div().id(`at-${m.key}`).text_size(11.5).text_color(t.dim).tooltip(wrapTip(new Date(m.at * 1000).toLocaleString())).child(sentAt(m.at))))
     .child(copy);
   // NOTES_GAP between the copy button and the chip, and the chip and the turn numbers (which keep 12 among themselves).
   return h_flex().id(`copy-row-${m.key}`).w_full().h(24).gap(NOTES_GAP).items_center().justify_start()
@@ -74,6 +93,26 @@ function copyRow(m, { t, copied, notesSent }) {
       .when(s?.secs != null, e => e.child(stat("clock", duration(s.secs), "How long the turn took")))
       .when(Boolean(s?.out), e => e.child(stat("coins", `${tokens(s?.out ?? 0)} tokens`, "Tokens the agent wrote this turn (thinking included)")))
       .when(s?.tps != null, e => e.child(stat("circle-gauge", `${Math.round(s.tps)}tk/s`, "Tokens per second while the agent was writing (tool time left out)")))));
+}
+
+/**
+ * The files a turn changed, under its response's copy row: how many, the lines added and removed, then each file as a
+ * chip (its full path and counts in the tooltip). Clicking the row opens the Git panel on the changes (main.js).
+ */
+function filesRow(m, { t }) {
+  const add = m.files.reduce((n, f) => n + f.add, 0), del = m.files.reduce((n, f) => n + f.del, 0);
+  const shown = m.files.slice(0, 4);
+  return h_flex().id(`files-row-${m.key}`).w_full().h(22).gap(8).items_center().cursor_pointer().overflow_hidden()
+    .tooltip(wrapTip("Show what this turn changed (with Revert this turn)"))
+    .child(icon("files", 12, t.dim))
+    .child(div().flex_none().text_size(11.5).text_color(t.muted).child(`${m.files.length} file${m.files.length === 1 ? "" : "s"} changed`))
+    .child(div().flex_none().text_size(11.5).text_color(t.ansi2).child(`+${add}`))
+    .child(div().flex_none().text_size(11.5).text_color(t.ansi1).child(`−${del}`))
+    .child(div().flex_none().text_size(11.5).text_color(t.dim).child("•"))
+    .children(shown.map((f, i) => div().id(`file-${m.key}-${i}`).flex_none().px(6).h(18).flex().items_center().rounded(5)
+      .bg(t.raised).text_size(11).text_color(t.muted).hover(s => s.text_color(t.foreground))
+      .tooltip(wrapTip(`${f.path}\n+${f.add} −${f.del}`)).child(f.name)))
+    .when(m.files.length > shown.length, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`+${m.files.length - shown.length} more`)));
 }
 
 /** When a message was sent: "2:14 PM" today, "Yesterday 2:14 PM", else "Nov 24, 2:14 PM". */
@@ -248,7 +287,7 @@ function gitChips(t, id, events) {
     const look = GIT_LOOK[e.type] ?? GIT_LOOK.muted, col = look.color(t) || t.muted;
     return h_flex().id(`${id}-g${i}`).h(22).px(8).gap(5).items_center().min_w(0).max_w(520).rounded(6)
       .bg(alpha(col, 0.12)).border_1().border_color(alpha(col, 0.35))
-      .when(Boolean(e.tip), el => el.tooltip(e.tip))
+      .when(Boolean(e.tip), el => el.tooltip(wrapTip(e.tip)))
       .child(icon(look.glyph, 12, col))
       .child(div().flex_none().text_size(12).font_semibold().text_color(col).child(e.verb))
       .when(Boolean(e.detail), el => el.child(div().min_w(0).truncate().font_family(mono()).text_size(11.5)
@@ -257,12 +296,43 @@ function gitChips(t, id, events) {
 }
 
 /** A group's title line, then its git actions as chips (shown open or closed); opened, its steps follow as rows of their own (stepRows). */
-function toolsRow(m, { t, open }) {
-  const kinds = [...new Set(m.calls.map(c => c.k).filter(k => k !== "think"))];
+/** The images a group viewed, as thumbnails (the ones made so far; at most six, then "+N"). */
+function viewedThumbs(t, id, calls, machine) {
+  const seen = new Set(), shown = [];
+  for (const c of calls) {
+    if (c.k !== "image" || !c.p || seen.has(c.p)) continue;
+    seen.add(c.p);
+    const th = thumbFor(c.p, machine);
+    if (th?.state === "ready") shown.push({ ...th, name: c.d || c.p.split(/[\\/]/).pop() });
+  }
+  if (!shown.length) return null;
+  const extra = shown.length - 8;
+  return h_flex().w_full().flex_wrap().gap(6)
+    .children(shown.slice(0, 8).map((s, i) => {
+      // Small card at the image's own shape (40 px tall, 28–96 wide); hovered, the image up to 480×360 in a card.
+      const ratio = s.w && s.h ? s.w / s.h : 1.5;
+      const tw = Math.round(Math.max(28, Math.min(96, 40 * ratio)));
+      const scale = Math.min(1, 480 / (s.w || 480), 360 / (s.h || 320));
+      const pw = Math.max(120, Math.round((s.w || 480) * scale)), ph = Math.max(80, Math.round((s.h || 320) * scale));
+      const thumb = div().id(`${id}-${i}`).w(tw).h(40).flex_none().rounded(6).overflow_hidden()
+        .border_1().border_color(t.border).bg(t.raised).cursor_pointer().child(image(s.rel).size_full());
+      const big = v_flex().gap(6).p(6)
+        .child(div().w(pw).h(ph).rounded(6).overflow_hidden().bg(t.raised).child(image(s.rel).size_full()))
+        .child(div().max_w(pw).truncate().px(2).text_size(11.5).text_color(t.muted).child(s.name));
+      return HoverCard.new(`${id}-hc-${i}`).open_delay(150).close_delay(100).anchor("top_left").trigger(thumb).content(big);
+    }))
+    .when(extra > 0, el => el.child(h_flex().px(8).h(40).flex_none().items_center().justify_center().rounded(6)
+      .bg(t.raised).text_size(12).text_color(t.muted).child(`+${extra}`)));
+}
+
+function toolsRow(m, { t, open, machine }) {
+  const kinds = [...new Set(m.calls.map(c => c.k).filter(k => k !== "think" && k !== "say"))];
   const glyph = !kinds.length ? "brain" : kinds.length === 1 ? (KINDS[kinds[0]] ?? KINDS.other).icon : "layers";
   const git = m.calls.flatMap(gitEvents);
   // items_start: a v_flex centres its children across its width, which would put the group's title in the middle.
+  const thumbs = viewedThumbs(t, `thumb-${m.key}`, m.calls, machine);
   return v_flex().w_full().items_start().child(disclosure(t, glyph, summary(m.calls), Boolean(open[m.key])))
+    .when(Boolean(thumbs), el => el.child(div().w_full().pl(22).pb(4).child(thumbs)))
     .when(git.length > 0, el => el.child(div().w_full().pl(22).pb(4).child(gitChips(t, `git-${m.key}`, git))));
 }
 
@@ -328,17 +398,18 @@ function stepRow(m, { t, open: opened, width }) {
   const col = Math.min(COLUMN, Math.max(280, Math.floor((width ?? COLUMN)) - 50));
   const diff = c.k === "edit" ? editDiff(c) : null, hasDiff = Boolean(diff?.lines.length);
   const toggle = open || shown.more || hasDiff;
-  const body = c.k === "think"
-    ? (shown.text ? div().w_full().pb(4).child(TextView.markdown(`think-${i}`, shown.text).raw_html(false).selectable(true).text_size(13).text_color(t.muted)) : null)
+  const prose = c.k === "think" || c.k === "say";
+  const body = prose
+    ? (shown.text ? div().w_full().pb(4).child(TextView.markdown(`think-${i}`, shown.text).raw_html(false).selectable(true).text_size(13).text_color(c.k === "say" ? t.foreground : t.muted)) : null)
     : hasDiff ? (open ? diffBody(t, i, diff) : null)
     : shown.text ? v_flex().w_full().px(10).py(7).font_family(mono()).text_size(12).text_color(t.muted)
       .children(shown.text.split("\n").map((l, k) => div().id(`o-${i}-${k}`).w_full().min_h(18).child(l || " ")))
     : null;
   const head = h_flex().h(30).px(10).gap(8).items_center().min_w(0)
-    .child(icon(c.k === "think" ? "brain" : (KINDS[c.k] ?? KINDS.other).icon, 13, t.muted))
+    .child(icon(c.k === "think" ? "brain" : c.k === "say" ? "message" : (KINDS[c.k] ?? KINDS.other).icon, 13, t.muted))
     .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground).child(STEP[c.k] ?? c.k))
     .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_family(mono()).text_color(t.muted)
-      .tooltip(c.p || c.d || "").child(c.d || ""))
+      .tooltip(wrapTip(c.p || c.d || "")).child(c.d || ""))
     .when(hasDiff, el => el.child(h_flex().flex_none().gap(6).font_family(mono()).text_size(11.5)
       .child(div().text_color(t.ansi2).child(`+${diff.added}`))
       .child(div().text_color(t.ansi1).child(`−${diff.removed}`))))
@@ -348,29 +419,113 @@ function stepRow(m, { t, open: opened, width }) {
   // A v_flex centres its children across its width (as an h_flex does down it): without items_stretch the card and its
   // body shrink to their content, wrapping every diff line.
   const git = gitEvents(c);
-  const box = c.k === "think" ? v_flex().w_full().items_stretch().child(head).when(Boolean(body), el => el.child(body))
+  const box = prose ? v_flex().w_full().items_stretch().child(head).when(Boolean(body), el => el.child(body))
     : v_flex().w(col - 22).items_stretch().rounded(8).border_1().border_color(t.border).bg(t.surface).overflow_hidden().child(head)
       .when(git.length > 0, el => el.child(div().w_full().px(10).pb(8).child(gitChips(t, `git-${i}`, git))))
       .when(Boolean(body), el => el.child(div().w_full().border_t_1().border_color(t.border).child(body)));
   return v_flex().w(col).items_stretch().ml(6).pl(16).border_l(1).border_color(t.border).pb(m.last ? 6 : 4).child(box);
 }
 
+/** The chat's column in design px for the view's `width` (as main.js's `inner`: its border, 24 px each side, the navigator's lane). */
+export function columnWidth(width, gutter = 0) { return Math.min(COLUMN, Math.max(280, Math.floor(width ?? COLUMN) - 50 - gutter)); }
+
+/** A web chip's text: a page's site (and the start of its path), or a search's query in quotes. */
+function webLabel(c) {
+  const url = webUrl(c);
+  if (!url) return `\u201c${c.d}\u201d`;
+  const m = url.match(/^https?:\/\/(?:www\.)?([^/?#]+)([^?#]*)/i);
+  const path = (m?.[2] ?? "").replace(/\/+$/, "");
+  return `${m?.[1] ?? url}${path.length > 24 ? path.slice(0, 23) + "\u2026" : path}`;
+}
+const WEB_X = 22, WEB_GAP = 6, WEB_MORE = 44;
+const webChipW = c => Math.round(Math.max(76, Math.min(240, webLabel(c).length * 6.4 + 34)));
+
+/**
+ * Where a group's web chips sit across its row (x from the column's left edge): as many as fit on one line, then a
+ * "+N" chip. The row draws from this and main.js finds the chip a click landed on from it.
+ */
+export function webLayout(calls, col) {
+  const out = [];
+  let x = WEB_X;
+  for (let i = 0; i < calls.length; i++) {
+    const w = webChipW(calls[i]), room = col - (i < calls.length - 1 ? WEB_MORE + WEB_GAP : 0);
+    if (x + w > room && out.length) break;
+    out.push({ call: calls[i], x, w: Math.min(w, col - x) });
+    x += w + WEB_GAP;
+  }
+  return { chips: out, more: calls.length - out.length, moreX: x };
+}
+
+/** A group's pages and searches as chips: a page opens in the browser, a search (or "+N") opens the group's steps. */
+function webRow(m, { t, width, gutter }) {
+  const { chips, more, moreX } = webLayout(m.calls, columnWidth(width, gutter));
+  return div().w_full().h(24).relative()
+    .children(chips.map((p, i) => {
+      const url = webUrl(p.call);
+      return h_flex().id(`web-${m.key}-${i}`).absolute().top(0).left(p.x).w(p.w).h(22).px(7).gap(5).items_center().rounded(6)
+        .cursor_pointer().bg(t.raised).border_1().border_color(t.border).hover(s => s.border_color(t.input ?? t.muted))
+        .tooltip(wrapTip(url ? `${url}\nClick to open it` : `Searched the web for \u201c${p.call.d}\u201d\nClick to see the results`))
+        .child(icon(url ? "globe" : "search", 11, t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(webLabel(p.call)));
+    }))
+    .when(more > 0, el => el.child(div().absolute().top(0).left(moreX).w(WEB_MORE).h(22).flex().items_center().justify_center()
+      .rounded(6).bg(t.raised).text_size(11.5).text_color(t.dim).child(`+${more}`)));
+}
+
+/** The web chip at `x` (design px from the column's left edge) of a web row, or "more" for its "+N", or null. */
+export function webChipAt(m, x, col) {
+  const { chips, more, moreX } = webLayout(m.calls, col);
+  const hit = chips.find(p => x >= p.x && x <= p.x + p.w);
+  if (hit) return hit.call;
+  return more > 0 && x >= moreX && x <= moreX + WEB_MORE ? "more" : null;
+}
+
 /** An image in the person's message: its preview in sent/, else a chip with its name (a document is always the chip). */
 function sentImage(t, id, path, sent, machine) {
   const name = path.split(/[\\/]/).pop(), preview = previewFile(sent, path, machine);
   if (preview) return div().id(id).size(120).flex_none().rounded(12).overflow_hidden().border_1().border_color(t.border).bg(t.raised)
-    .tooltip(name).child(image(`${SENT_DIR}/${preview}`).size_full());
+    .tooltip(wrapTip(name)).child(image(`${SENT_DIR}/${preview}`).size_full());
   return h_flex().id(id).h(32).px(10).gap(6).flex_none().items_center().rounded(8).bg(t.raised).text_size(12.5).text_color(t.muted)
     .child(icon(/\.(png|jpe?g|gif|webp)$/i.test(path) ? "image" : "file-text", 14, t.muted)).child(name || "Pasted image");
 }
 
 
 
+/** A sent message with folded pastes: its own words as Markdown, each paste a chip (and its text, once unfolded). */
+function pastedBody(t, m, parts, unfolded) {
+  const SHOWN = 80;
+  return v_flex().gap(8).children(parts.map((p, i) => {
+    if (p.text != null) {
+      const text = p.text.trim();
+      return text ? markdown(`body-${m.key}-${i}`, text, t) : null;
+    }
+    const lines = p.paste.split("\n"), more = lines.length - SHOWN;
+    const chip = h_flex().h(28).px(10).gap(7).items_center().rounded(8).border_1().border_color(t.border).bg(t.surface)
+      .child(icon("file-text", 13, t.accent))
+      .child(div().flex_none().text_size(12.5).text_color(t.foreground).child("Pasted text"))
+      .child(div().flex_none().font_family(mono()).text_size(11).text_color(t.dim).child(`${p.lines} line${p.lines === 1 ? "" : "s"}`))
+      .child(icon(unfolded ? "chevron-down" : "chevron-right", 11, t.dim));
+    if (!unfolded) return h_flex().child(chip);
+    const fence = "~~~~~";
+    return v_flex().gap(6).child(h_flex().child(chip))
+      .child(markdown(`paste-${m.key}-${i}`, `${fence}\n${lines.slice(0, SHOWN).join("\n")}\n${fence}`, t))
+      .when(more > 0, el => el.child(div().text_size(11.5).text_color(t.dim).child(`… ${more} more line${more === 1 ? "" : "s"}`)));
+  }).filter(Boolean));
+}
+
 /** A message: the person's in a bubble (its images above it), the agent's as plain markdown across the column. */
-function messageRow(m, { t, width, sent, machine, sendQueued, repo }) {
+function messageRow(m, { t, width, sent, machine, sendQueued, repo, tags, routes, sentPastes, open }) {
   if (m.role === "user") {
     const room = Math.min(620, Math.round(Math.min(COLUMN, (width ?? COLUMN) - 48) * 0.85));
-    const text = m.text ? bubble(t, room, markdown(`body-${m.key}`, m.text, t)) : null;
+    // A routed brief (model/runs.js) shows as its tags over the task; the route itself is the agents card's.
+    // Long pastes sent from the box are folded to a chip, as they were in the box; a click on the bubble unfolds them.
+    const parts = m.text ? splitSent(m.text, sentPastes) : null;
+    const body = !m.text ? null : parts ? pastedBody(t, m, parts, Boolean(open?.[m.key])) : markdown(`body-${m.key}`, m.text, t);
+    // With a route id, a strip under it says what the route telemetry saved: the lead, the subagents, the verdict.
+    const strip = m.route?.id && m.phase !== "queued" ? routeStatus(t, m.route, routes?.get(m.route.id)) : null;
+    const routed = m.route ? bubble(t, room, v_flex().child(routeTags(t, m.route, tags)).when(Boolean(body), el => el.child(body))) : null;
+    const text = routed ? (strip ? v_flex().w_full().gap(4).child(routed).child(h_flex().w_full().justify_end().child(strip)) : routed)
+      : body ? bubble(t, room, body) : null;
     // Queued in the agent, not yet delivered: dimmed, with a caption, until the log has it as a message. Where the
     // agent has a chord for it (Claude Code: ctrl+x ctrl+s), "Send now" presses it.
     if (m.phase === "queued") return v_flex().w_full().gap(2)
@@ -380,13 +535,19 @@ function messageRow(m, { t, width, sent, machine, sendQueued, repo }) {
         .when(Boolean(sendQueued), el => el.child(h_flex().id(`send-now-${m.key}`).gap(5).items_center().px(6).h(20).rounded(5)
           .cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip("Send queued messages now (⌃X ⌃S)")
-          .on_click((_e, cx) => sendQueued(cx))
           .child("Send now").child(div().text_color(t.dim).child("⌃X ⌃S")))));
-    if (!m.images?.length) return text;
+    // Just sent and not logged yet: the attachments' own previews, the same size as the sent ones that replace them.
+    const local = !m.images?.length && m.localImages?.length ? m.localImages : null;
+    if (!m.images?.length && !local) return text;
     return v_flex().w_full().gap(8)
-      .child(h_flex().w_full().justify_end().flex_wrap().gap(8).children(m.images.map((p, i) => sentImage(t, `img-${m.key}-${i}`, p, sent, machine))))
+      .child(h_flex().w_full().justify_end().flex_wrap().gap(8).children(local
+        ? local.map((rel, i) => div().id(`img-${m.key}-${i}`).size(120).flex_none().rounded(12).overflow_hidden().border_1().border_color(t.border).bg(t.raised).child(image(rel).size_full()))
+        : m.images.map((p, i) => sentImage(t, `img-${m.key}-${i}`, p, sent, machine))))
       .when(Boolean(text), el => el.child(text));
   }
+  const failed = errorPhase(m.phase);
+  if (failed) return errorRow(m, failed, t);
+  if (m.receipt) return receiptView(t, m.receipt, { key: m.key, text: m.text, tags, status: routes?.get(m.receipt.id) ?? null, width, md: (id, text) => markdown(id, text, t, repo) });
   const body = div().w_full().text_size(15).text_color(t.foreground).child(markdown(`body-${m.key}`, m.text, t, repo));
   // Read off the screen while a question waits (Claude Code logs the reply once it's answered): said under it.
   if (m.phase === "screen") return v_flex().w_full().gap(6)
@@ -394,6 +555,24 @@ function messageRow(m, { t, width, sent, machine, sendQueued, repo }) {
     .child(body)
     .child(div().text_size(11.5).text_color(t.dim).child("From the terminal · the full reply arrives once you answer"));
   return body;
+}
+
+/**
+ * An API error Claude Code gave up on (model/api-error.js): a tinted card with what failed, its words, and what to do,
+ * rather than the agent's prose. Claude Code already retried; sending again (or "continue") tries once more.
+ */
+function errorRow(m, e, t) {
+  const d = describeError({ ...e, text: m.text });
+  const tint = a => (/^#[0-9a-f]{6}/i.test(t.blocked) ? t.blocked.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0") : t.blocked);
+  return v_flex().w_full().max_w(COLUMN).gap(4).px(12).py(10).rounded(8).border_1().border_color(tint(0.4)).bg(tint(0.08))
+    .child(h_flex().gap(8).items_center()
+      .child(icon("x", 13, t.blocked))
+      .child(div().text_size(13.5).font_medium().text_color(t.blocked).child(d.title))
+      .child(div().flex_1())
+      .child(div().flex_none().font_family(mono()).text_size(11).text_color(t.dim).child(e.kind === "unknown" ? "API error" : e.kind.replace(/_/g, " "))))
+    .when(Boolean(d.detail), el => el.child(div().w_full().whitespace_normal().text_size(13).text_color(t.muted).child(d.detail)))
+    .child(div().text_size(11.5).text_color(t.dim).child(d.retry ? "Claude Code stopped retrying. Send again or say “continue” to retry."
+      : "Fix this before sending again."));
 }
 
 /**
@@ -408,7 +587,7 @@ function diagramRow(m, { t, width }) {
     .child(div().text_size(12).text_color(t.dim).child(`Couldn't draw this diagram: ${d.error}`));
   const room = Math.min(COLUMN, Math.max(280, Math.floor(width) - 50));
   const w = Math.min(d.width, room), h = Math.round(d.height * w / d.width);
-  return div().id(`diagram-${m.key}`).w_full().cursor_pointer().tooltip("Click to open it larger").child(image(d.rel).w(w).h(h));
+  return div().id(`diagram-${m.key}`).w_full().cursor_pointer().tooltip(wrapTip("Click to open it larger")).child(image(d.rel).w(w).h(h));
 }
 
 export const TOOL_BUTTON = 30, TOOL_GAP = 6;
@@ -427,12 +606,15 @@ function diagramToolsRow(m, { t, copied }) {
  */
 export function row(m, ctx) {
   const body = m.kind === "tools" ? toolsRow(m, ctx)
+    : m.kind === "agents-part" ? m.draw()
     : m.kind === "step" ? stepRow(m, ctx)
     : m.kind === "note" ? div().w_full().text_size(12.5).text_color(ctx.t.dim).child(m.text)
     : m.kind === "diagram" ? diagramRow(m, ctx)
     : m.kind === "diagram-tools" ? diagramToolsRow(m, ctx)
     : m.kind === "code" ? codeRow(m, ctx)
     : m.kind === "copy" ? copyRow(m, ctx)
+    : m.kind === "files" ? filesRow(m, ctx)
+    : m.kind === "web" ? webRow(m, ctx)
     : messageRow(m, ctx);
   return body;
 }

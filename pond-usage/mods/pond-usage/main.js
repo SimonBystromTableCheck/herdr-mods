@@ -1,6 +1,6 @@
 // Claude usage cards at the bottom of the sidebar, one per account pinned from the Claude panel
 // (pond-profiles' Usage section; the list is ~/.config/herdr-app/pond-usage.json, see usage-pins.js).
-// A gateway (Pantheon): each provider's token budget, the end-of-day forecast and the spend.
+// A gateway (an Anthropic-compatible proxy): each provider's token budget, the end-of-day forecast and the spend.
 // A claude.ai plan: the session and weekly limits. It asks pond-profiles' ctl.py, the same JSON the
 // Claude panel draws; ctl.py holds the tokens and never prints a secret. Clicking opens the panel.
 // The block grows to fit the cards and shrinks to nothing when none are pinned.
@@ -64,7 +64,7 @@ function providersOf(usage) {
     });
 }
 
-export default class PantheonUsage extends View {
+export default class GatewayUsage extends View {
   init(_props, cx) {
     this.data = {}; this.err = {}; this.loading = new Set(); // per profile
     this.labels = {}; // profile -> pond-profiles' name for it

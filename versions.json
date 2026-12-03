@@ -53,7 +53,7 @@
       "path": "pond-tabs/mods/pond-tabs"
     },
     "pond-profiles": {
-      "version": "1.5.1",
+      "version": "1.6.0",
       "item": "pond-profiles",
       "path": "pond-profiles/mods/pond-profiles"
     },
@@ -68,7 +68,7 @@
       "path": "notes/mods/notes"
     },
     "pond-settings": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "item": "pond-settings",
       "path": "pond-settings/mods/pond-settings"
     },
@@ -78,24 +78,29 @@
       "path": "pond-pins/mods/pond-pins"
     },
     "pond-chrome": {
-      "version": "1.1.0",
+      "version": "1.2.0",
       "item": "pond-chrome",
       "path": "pond-chrome/mods/pond-chrome"
     },
     "pond-sidebar": {
-      "version": "1.2.2",
+      "version": "1.2.3",
       "item": "pond-sidebar",
       "path": "pond-sidebar/mods/pond-sidebar"
     },
     "pond-usage": {
-      "version": "1.0.0",
+      "version": "1.0.1",
       "item": "pond-usage",
       "path": "pond-usage/mods/pond-usage"
     },
     "agent-chat": {
-      "version": "1.2.2",
+      "version": "1.3.0",
       "item": "agent-chat",
       "path": "agent-chat/mods/agent-chat"
+    },
+    "pond-routing": {
+      "version": "1.1.0",
+      "item": "pond-routing",
+      "path": "pond-routing/mods/pond-routing"
     },
     "pond-history": {
       "version": "1.0.0",
@@ -110,7 +115,7 @@
   },
   "layouts": {
     "pond": {
-      "version": "1.13.2",
+      "version": "1.13.3",
       "item": "pond",
       "path": "pond/layouts/pond.json",
       "mods": [
@@ -130,7 +135,7 @@
       ]
     },
     "pond-tree": {
-      "version": "1.1.6",
+      "version": "1.2.0",
       "item": "pond-tree",
       "path": "pond-tree/layouts/pond-tree.json",
       "mods": [
@@ -140,6 +145,7 @@
         "space-editor",
         "pond-usage",
         "agent-chat",
+        "pond-routing",
         "pond-pins",
         "pond-settings",
         "pond-tabs",
@@ -286,6 +292,16 @@
         "agent-chat"
       ]
     },
+    "pond-routing": {
+      "kind": "mod",
+      "recipe": "pond-routing/RECIPE.md",
+      "mods": [
+        "pond-routing"
+      ],
+      "skills": {
+        "route": "pond-routing/skills/route"
+      }
+    },
     "pond-history": {
       "kind": "mod",
       "recipe": "pond-history/RECIPE.md",
@@ -332,6 +348,7 @@
         "space-editor",
         "pond-usage",
         "agent-chat",
+        "pond-routing",
         "pond-pins",
         "pond-settings",
         "pond-tabs",

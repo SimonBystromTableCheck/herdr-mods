@@ -1,7 +1,7 @@
 // The models a Claude Code agent's /model offers, read live when the chat's model menu opens —
 // never from a kept copy. Which source depends on the agent's profile (~/.cvm/profiles):
 //
-//  - a gateway profile (its env sets ANTHROPIC_BASE_URL, e.g. Pantheon): that gateway's
+//  - a gateway profile (its env sets ANTHROPIC_BASE_URL): that gateway's
 //    GET /v1/models, through pond-profiles' ctl.py, which holds the profile's token;
 //  - a normal profile (Personal: Anthropic's own endpoints, your claude.ai login):
 //    `claude -p "/model"`, whose answer lists the aliases /model accepts.

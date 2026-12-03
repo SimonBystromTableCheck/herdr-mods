@@ -1,32 +1,58 @@
 import { View, div, image } from "gpui-kit";
 import { set_theme, v_flex, h_flex, Popup } from "gpui-base";
-import { panes, focused, props, hc, theme, shared, setShared, spaces, appHome, readTextFile, window as appWindow, nextCommand } from "herdr";
+import { panes, focused, props, hc, run, exec, theme, shared, setShared, spaces, appHome, readTextFile, window as appWindow, nextCommand } from "herdr";
 import { switchTo, showView, shownView, adoptView, preferredView, sessionOf, chatKey, chatOn } from "./common.js";
 import { target, inputBox, interruptAgent, sendMessage, pressKeys, readScreen } from "./terminal-fix3.js";
-import { keyRows, splitCode, withCopyRows, stepRows, stepHasBody, withoutRetracted } from "./model/transcript.js";
+import { keyRows, splitCode, withCopyRows, stepRows, stepHasBody, withoutRetracted, foldNarration, withExtras, webUrl } from "./model/transcript.js";
 import { replyFromScreen } from "./model/screen-reply.js";
 import { runsWith, switchCommand, tokens, sameModel } from "./model/runs-with.js";
-import { row, duration, TOOL_BUTTON, TOOL_GAP, NOTES_BUTTON, NOTES_SENT, NOTES_GAP } from "./ui/rows.js";
+import { row, duration, TOOL_BUTTON, TOOL_GAP, NOTES_BUTTON, NOTES_SENT, NOTES_GAP, columnWidth, webChipAt } from "./ui/rows.js";
 import { COLUMN, programIcon, paneButtons, statusBadge, viewToggle, clock, icon } from "./ui/primitives.js";
 import { diagramFor, renderQueuedDiagrams, hasQueuedDiagrams } from "./diagrams.js";
+import { hasQueuedThumbs, makeQueuedThumbs, thumbsKey } from "./thumbs.js";
 import { splitDiagrams, copyDiagramImage } from "./diagram-copy.js";
+import { splitReceipt } from "./model/receipt.js";
 import { canMirror } from "./harnesses/index.js";
 import { sendToVault, offerNotes } from "./notes.js";
 import { modelList, fetchModels } from "./models.js";
 import { isHeader, terminalHeader } from "./header.js";
 import { designPx, zoomProbe } from "./measure.js";
 import { ChatList, NAV_LANE } from "./components/chat-list.js";
+import { AgentIndex } from "./components/agent-index.js";
+import { splitSent, sentPastes } from "./model/pastes.js";
+import { previewFile } from "./images.js";
+import { agentsParts } from "./ui/agents-card.js";
 import { QuestionCard } from "./components/question-card.js";
 import { Composer } from "./components/composer.js";
 import { GitActions } from "./components/git-actions.js";
+import { ChatExtras } from "./components/extras.js";
+import { isDiffViewer, openDiff, DiffViewer } from "./components/diff-viewer.js";
 import { SessionReader } from "./components/session-reader.js";
 import { isDiagramViewer, openDiagram, DiagramViewer } from "./components/diagram-viewer.js";
 import { BackdropView } from "./backdrop/view.js";
 import { sceneFor, nextScene } from "./backdrop/scenes/index.js";
 import { noticeTerminals } from "./opened.js";
 import { contextText, healthFill } from "./context-bar.js";
-import { withCatalog, refreshCatalog, profileOf, prettyModel, labelsOf, loadActiveProfile } from "./pantheon.js";
+import { withCatalog, refreshCatalog, profileOf, prettyModel, labelsOf, loadActiveProfile } from "./gateway.js";
 import { duck, duckMood } from "./duck.js";
+import { AgentRuns, withAgentCards, stopRequest } from "./model/runs.js";
+import { RouteTelemetry } from "./model/route-telemetry.js";
+import { RetryWatch } from "./model/retry.js";
+
+/** Tooltip text wrapped to about `n` characters a line (a tooltip can't be given a width). */
+function wrapTip(s, n = 64) {
+  return String(s ?? "").split("\n").map(line => {
+    if (line.length <= n) return line;
+    const out = [];
+    let cur = "";
+    for (const w of line.split(" ")) {
+      if (cur && (cur + " " + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
+    }
+    if (cur) out.push(cur);
+    return out.join("\n");
+  }).join("\n");
+}
+
 
 function inputHighlight(cx) {
   const t = theme(), th = cx.theme();
@@ -57,8 +83,12 @@ export default class HerdrChat extends View {
   initInner(cx) {
     if (isHeader(props())) { this.asHeader = true; this.hovered = false; return; }
     if (isDiagramViewer(props())) { this.diagram = new DiagramViewer(cx); return; }
+    if (isDiffViewer(props())) { this.diffView = new DiffViewer(cx); return; }
     this.list = new ChatList();
+    this.agentIndex = new AgentIndex();
     this.reader = new SessionReader(this);
+    this.agentRuns = new AgentRuns();
+    this.routeTelemetry = new RouteTelemetry();
     this.card = new QuestionCard(this);
     this.composer = new Composer(this, cx);
     // agent-chat.focus (the leader's way back from a right-hand panel): the reply box takes the keyboard. The panel
@@ -75,9 +105,11 @@ export default class HerdrChat extends View {
       }
     });
     this.git = new GitActions(this);
+    this.extras = new ChatExtras(this);
     this.width = 900; this.zoom = 1; this.rootPx = 0;
     if (props()?.backdrop) this.backdrop = cx.new(BackdropView, { dim: BACKDROP_DIM, sceneKey: BACKDROP_SCENE });
     this.stirAt = 0;
+    this.retryWatch = new RetryWatch();
     this.visit = shared("herdr-chat.visit");
     this.refresh(cx);
     cx.spawn(async (cx) => { if (await loadActiveProfile()) cx.notify(); });
@@ -105,6 +137,10 @@ export default class HerdrChat extends View {
       if (chatKey(t) !== this.key || this.reader.needsFirstRead || this.composer.pendingDraft) this.refresh(cx);
       this.reader.noticeAgents(cx);
       this.composer.previewsFor(t, this.reader.session.messages, cx);
+      if (chatKey(t) === this.key) this.agentRuns.tick(t, this.reader.session.path, this.reader.session.calls, t?.status === "working", cx);
+      if (chatKey(t) === this.key) this.routeTelemetry.tick(t, this.reader.session.path, cx);
+      // Claude Code retrying a failed request: only on its screen, so read it there while it works.
+      this.retryWatch.tick(chatKey(t) === this.key ? t : null, this.key, appWindow()?.visible !== false, cx);
       this.composer.menu.warm(t, this.reader.session.path, cx);
       if (t) this.card.showPreview(cx, t);
       this.noticeVisit();
@@ -115,6 +151,10 @@ export default class HerdrChat extends View {
       if (hasQueuedDiagrams() && !this.drawingDiagram) {
         this.drawingDiagram = true;
         cx.spawn(async cx => { try { if (await renderQueuedDiagrams()) cx.notify(); } finally { this.drawingDiagram = false; } });
+      }
+      if (hasQueuedThumbs() && !this.makingThumbs) {
+        this.makingThumbs = true;
+        cx.spawn(async cx => { try { if (await makeQueuedThumbs()) cx.notify(); } finally { this.makingThumbs = false; } });
       }
       this.list.tick(cx);
     });
@@ -213,6 +253,58 @@ export default class HerdrChat extends View {
     this.list.revisit();
   }
 
+  /** What a subagent row in an agents card can do: open its detail, stop it, copy what it said. */
+  get agentActions() {
+    return this._agentActions ??= {
+      stop: (info, cx) => this.stopSubagent(info, cx),
+      copy: (text, cx) => cx.write_to_clipboard(text),
+    };
+  }
+
+  /** The centred column's left edge and width, in design px across the list (as chat-list.js lays rows out). */
+  columnBox() {
+    const width = Math.floor(this.width);
+    const gutter = (width - Math.min(COLUMN, width - 50)) / 2 < NAV_LANE + 14 ? NAV_LANE : 0;
+    const room = width - 48 - gutter, column = Math.min(COLUMN, room);
+    return { left: 24 + Math.max(0, (room - column) / 2), width: column };
+  }
+
+  /** A click on one part of an agents card: what the part says it hit (agents-card.js agentsParts). */
+  agentPartClick(row, cx) {
+    const { left, width } = this.columnBox(), x = this.list.pointerX;
+    const hit = row.click?.(Number.isFinite(x) ? x - left : -1, width);
+    if (!hit) return;
+    if (hit.toggleCard) { const k = row.card.key; this.reader.session.open[k] = !this.reader.session.open[k]; }
+    else if (hit.toggleItem) this.agentRuns.toggle(hit.toggleItem);
+    else if (hit.stop) this.agentActions.stop(hit.stop, cx);
+    else if (hit.copy) this.agentActions.copy(hit.copy, cx);
+    cx.notify();
+  }
+
+  /** Whether a click at `x` is on a queued message's Send now button, at the right end of its column. */
+  queuedButtonAt(x) {
+    if (!Number.isFinite(x)) return false;
+    const { left, width } = this.columnBox();
+    return x >= left + width - 110 && x <= left + width;
+  }
+
+  /**
+   * Stops one subagent: Claude Code has no outside way to stop a single one, so this asks the lead, in a message the
+   * card recognises and shows as "stopping" rather than as a bubble (model/runs.js stopRequest), to call TaskStop on it.
+   */
+  stopSubagent(info, cx) {
+    const t = target();
+    if (!t || !info?.id || this.agentRuns.stopping.has(info.id)) return;
+    if (t.harness?.id !== "claude-code") { this.note = `Stopping one subagent works with Claude Code only.`; cx.notify(); return; }
+    if (t.status === "blocked") { this.note = `${t.label} is waiting on a prompt. Answer it, then stop the subagent.`; cx.notify(); return; }
+    this.agentRuns.markStopping(info.id, true); cx.notify();
+    cx.spawn(async cx => {
+      try { await this.composer.sendAside(t, stopRequest(info)); }
+      catch (e) { this.agentRuns.markStopping(info.id, false); this.note = `Couldn't stop ${info.desc || "the subagent"}: ${e?.message ?? e}`; }
+      finally { cx.notify(); }
+    });
+  }
+
   /** Stops the working agent (its own stop key, through hc interrupt). */
   stop(cx) {
     const t = target();
@@ -258,7 +350,7 @@ export default class HerdrChat extends View {
     return h_flex().id("backdrop-scene").absolute().bottom(12).right(14).h(26).px(10).gap(6).items_center().rounded(13)
       .border_1().border_color(t.border).bg(t.background).cursor_pointer()
       .text_size(11.5).text_color(t.muted).hover(s => s.text_color(t.foreground).bg(t.hover))
-      .tooltip("Next background animation")
+      .tooltip(wrapTip("Next background animation"))
       .on_click((_e, cx) => { setShared(BACKDROP_SCENE, nextScene(shared(BACKDROP_SCENE)).id); cx.notify(); })
       .child(icon("layers", 12, t.dim))
       .child(sceneFor(shared(BACKDROP_SCENE)).label);
@@ -296,6 +388,17 @@ export default class HerdrChat extends View {
         .child(div().id("read-retry").px(10).h(24).flex().items_center().rounded(12).cursor_pointer()
           .border_1().border_color(t.border).text_size(12.5).text_color(t.foreground).hover(s => s.bg(t.hover))
           .on_click((_e, cx) => this.reader.retry(cx)).child("Retry"));
+    }
+    const retry = active?.status === "working" ? this.retryWatch.shown(this.key) : null;
+    if (retry) {
+      const since = this.workingSince(active);
+      return h_flex().id("retry-line").w_full().max_w(COLUMN).h(24).pl(10).gap(5).items_center()
+        .tooltip(`Claude Code is retrying: ${retry.raw}`)
+        .child(div().w(12).flex_none().flex().justify_center().text_size(13).text_color(t.blocked).frames(SPARK, 120).child(SPARK[0]))
+        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.blocked).child(retry.title))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted)
+          .child([retry.detail, retry.left > 0 ? `retrying in ${retry.left}s` : "retrying…", `attempt ${retry.attempt}/${retry.max}`,
+            since > 0 ? duration((Date.now() - since) / 1000) : ""].filter(Boolean).join(" · ")));
     }
     if (active?.status === "working") {
       const since = this.workingSince(active);
@@ -366,9 +469,10 @@ export default class HerdrChat extends View {
   }
 
   /** The message just sent from the chat, shown at once until the log has it (withPending). */
-  showPending(key, text) {
+  showPending(key, text, images = []) {
     const after = [...this.reader.session.messages].reverse().find(m => m.kind === "message" && m.role === "user") ?? null;
-    this.pending = { key, text, after, at: Date.now() };
+    // images: the attachments' local previews, so the pending bubble is as tall as the logged one that replaces it.
+    this.pending = { key, text, images, after, at: Date.now() };
     this.list.follow();
   }
 
@@ -386,13 +490,18 @@ export default class HerdrChat extends View {
     const p = this.pending;
     if (!p || p.key !== this.key) return messages;
     const last = [...messages].reverse().find(m => m.kind === "message" && m.role === "user") ?? null;
-    if (last !== p.after || Date.now() - p.at > 60000) { this.pending = null; return messages; }
+    if (last !== p.after || Date.now() - p.at > 60000) {
+      // The log has it: its row has another key (images, a time), so it starts with the pending row's measured height
+      // instead of the 40 px guess, and the list doesn't jump while it's measured.
+      if (last !== p.after) this.list.inheritHeight(p.rowKey);
+      this.pending = null; return messages;
+    }
     // Sent while the agent was busy: the agent queued it, and the queued row (dimmed, at the end) is that message.
     const norm = s => String(s ?? "").replace(/\s+/g, " ").trim();
     if ((this.reader.session.queued ?? []).some(q => norm(q) === norm(p.text))) { this.pending = null; return messages; }
     const c = this.pendingRows;
     if (c?.messages === messages && c.pending === p) return c.rows;
-    const rows = [...messages, { kind: "message", role: "user", phase: "", text: p.text }];
+    const rows = [...messages, { kind: "message", role: "user", phase: "", text: p.text, localImages: p.images ?? [] }];
     this.pendingRows = { messages, pending: p, rows };
     return rows;
   }
@@ -417,18 +526,32 @@ export default class HerdrChat extends View {
    * The messages as rows (copy rows added, diagrams and code blocks split out), rebuilt only when the messages change:
    * a read with nothing new keeps the same array, so most redraws reuse the last rows and their row objects.
    */
+  /** The rows with subagents as agents cards (model/runs.js), worked out again only when the rows change. */
+  agentRows(rows) {
+    const c = this.agentCache;
+    if (c && c.rows === rows) return c.out;
+    const out = withAgentCards(rows);
+    this.agentCache = { rows, out };
+    return out;
+  }
+
   splitRows(messages, working) {
-    const c = this.rowCache;
-    if (c && c.messages === messages && c.working === working) return c.rows;
-    const rows = withCopyRows(messages, working).flatMap(m => {
+    const c = this.rowCache, fold = shared("workflow.fold-steps") !== false;
+    if (c && c.messages === messages && c.working === working && c.fold === fold) return c.rows;
+    const rows = withExtras(withCopyRows(fold ? foldNarration(messages) : messages, working)).flatMap(m => {
       const parts = m.kind === "message" && m.role !== "user" && m.text?.includes("```mermaid") ? splitDiagrams(m.text) : null;
       const pieces = parts ? parts.flatMap(p => p.kind === "diagram" ? [{ kind: "diagram", text: p.text }, { kind: "diagram-tools", text: p.text }] : [{ ...m, text: p.text }]) : [m];
       return pieces.flatMap(r => {
         const code = r.kind === "message" && r.role !== "user" && r.text?.includes("```") ? splitCode(r.text) : null;
         return code ? code.map(c => c.kind === "code" ? c : { ...r, text: c.text }) : [r];
+      }).flatMap(r => {
+        // A routed turn's "Receipt (r-…)" gets a row of its own, drawn as a card (ui/receipt.js); it stays a message row,
+        // so copying the reply and search still see its text.
+        const parts = r.kind === "message" && r.role !== "user" && /Receipt/.test(r.text ?? "") ? splitReceipt(r.text) : null;
+        return parts ? parts.map(p => ({ ...r, text: p.text, receipt: p.kind === "receipt" ? p.receipt : undefined })) : [r];
       });
     });
-    this.rowCache = { messages, working, rows };
+    this.rowCache = { messages, working, fold, rows };
     return rows;
   }
 
@@ -456,6 +579,19 @@ export default class HerdrChat extends View {
       if (error) { this.copied = null; this.note = error; cx.notify(); }
       else done(`${key}:image`);
     });
+  }
+
+  /** A click on a group's web chips: a page opens in the browser; a search, "+N" or the gaps open the group's steps. */
+  webClick(rows, row, gutter, cx) {
+    const width = Math.floor(this.width), col = columnWidth(width, gutter);
+    const left = 24 + (width - 50 - gutter - col) / 2;
+    const hit = webChipAt(row, (this.list.pointerX ?? -1) - left, col);
+    const url = hit && hit !== "more" ? webUrl(hit) : null;
+    if (url) { exec("open", [url]).catch(() => {}); return; }
+    const at = rows.indexOf(row);
+    let i = at - 1;
+    while (i >= 0 && rows[i].kind !== "tools") i--;
+    if (i >= 0) { const k = rows[i].key; this.reader.session.open[k] = !this.reader.session.open[k]; cx.notify(); }
   }
 
   /**
@@ -752,7 +888,7 @@ export default class HerdrChat extends View {
     const canSwitch = Boolean(active.harness?.switching?.model);
     const via = live ? ` · from ${live.source}` : "";
     const chip = h_flex().id("model-chip").h(22).px(6).gap(5).flex_none().items_center().rounded(6).text_size(11.5).text_color(t.foreground)
-      .tooltip(`${now.id}${via}${this.modelsError ? ` · couldn't read the list: ${this.modelsError}` : ""}`)
+      .tooltip(wrapTip(`${now.id}${via}${this.modelsError ? ` · couldn't read the list: ${this.modelsError}` : ""}`))
       .when(canSwitch, el => el.cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => this.toggleMenu("model", cx)))
       .when(/^claude/.test(active?.app ?? ""), el => el.child(this.fig(active)))
@@ -801,7 +937,7 @@ export default class HerdrChat extends View {
     const look = active ? runsWith(this.reader.session.meta, withCatalog(active.harness, active.address)) : null;
     if (!look || (!chip && !look.effort && !look.mode && !look.context)) return null;
     const item = (id, glyph, text, tip) => h_flex().id(id).h(22).px(6).gap(5).flex_none().items_center().rounded(6).text_size(11.5).text_color(t.muted)
-      .tooltip(tip).child(icon(glyph, 12, t.dim)).child(text);
+      .tooltip(wrapTip(tip)).child(icon(glyph, 12, t.dim)).child(text);
     const sw = active.harness?.switching ?? {};
     // A stale harness can lose its effort levels too: Claude Code's own five still make a usable menu.
     const efforts = look.efforts.length ? look.efforts : ["low", "medium", "high", "xhigh", "max"];
@@ -819,14 +955,17 @@ export default class HerdrChat extends View {
     const c = look.context && lab.percent != null
       ? { ...look.context, share: lab.percent, window: look.context.window ?? (look.context.used && lab.percent > 0 ? Math.round(look.context.used * 100 / lab.percent) : null) }
       : look.context;
+    const route = this.composer.routes.pill(t, active);
     const health = c?.share == null ? null : healthFill(t, c.share);
     const bar = c?.share == null ? null : health ?? { share: c.share, color: c.share >= 95 ? "#d88179" : c.share >= 80 ? "#e8823a" : t.accent };
     const gauge = c ? h_flex().id("session-context").gap(6).items_center().text_size(11.5).text_color(t.muted)
-      .tooltip(c.window ? `${c.used.toLocaleString()} of ${c.window.toLocaleString()} tokens of context in use` : `${c.used.toLocaleString()} tokens of context in use`)
+      .tooltip(wrapTip(c.window ? `${c.used.toLocaleString()} of ${c.window.toLocaleString()} tokens of context in use` : `${c.used.toLocaleString()} tokens of context in use`))
       .child(health ? icon("heart-pixel", 13, bar.color) : icon("gauge", 12, t.dim))
       .child(health ? contextText(c.share) : c.window ? `${tokens(c.used)} / ${tokens(c.window)}` : tokens(c.used))
       .when(Boolean(bar), el => el.child(div().w(96).h(4).flex_none().rounded_full().bg(t.border)
         .when(bar.share > 0, b => b.child(div().h_full().rounded_full().w(Math.max(2, Math.round(96 * bar.share / 100))).bg(bar.color))))) : null;
+    const prompts = this.extras.promptsButton(t, active);
+    const ctxActions = this.extras.contextActions(t, active, c?.share);
     return h_flex().w_full().h(24).px(4).items_center()
       .child(h_flex().flex_1().min_w(0).gap(2).items_center()
         .when(Boolean(chip), el => el.child(chip))
@@ -835,7 +974,10 @@ export default class HerdrChat extends View {
             efforts.map(e => ({ key: e, text: e, on: e === look.effort })),
             (picked, cx) => this.switchTo(active, switchCommand(active.harness, "effort", { effort: picked.key, model: (this.modelNow(active, look) ?? {}).id }), cx), 140)
           : effort))
-        .when(Boolean(mode), el => el.child(mode)))
+        .when(Boolean(mode), el => el.child(mode))
+        .when(Boolean(prompts), el => el.child(prompts))
+        .when(Boolean(route), el => el.child(div().pl(4).flex_none().child(route))))
+      .when(Boolean(ctxActions), el => el.child(ctxActions).child(div().w(8).flex_none()))
       .when(Boolean(gauge), el => el.child(gauge));
   }
 
@@ -865,6 +1007,7 @@ export default class HerdrChat extends View {
   renderInner(cx) {
     if (this.asHeader) return terminalHeader(this);
     if (this.diagram) return this.diagram.render(cx);
+    if (this.diffView) return this.diffView.render(cx);
     const t = theme();
     const active = target();
     if (chatKey(active) !== this.key) this.switchSession(active, chatKey(active));
@@ -872,11 +1015,29 @@ export default class HerdrChat extends View {
     if (!shown.retracted && this.retracted?.key === this.key) this.retracted = null;
     // Prompts queued in the agent and not yet delivered: shown at the end, dimmed, until the log delivers them.
     const queuedRows = (this.reader.session.queued ?? []).map(text => ({ kind: "message", role: "user", phase: "queued", text }));
-    const rows = [...this.splitRows([...this.withPending(this.withScreenReply(shown.rows)), ...queuedRows], active?.status === "working")];
+    const working = active?.status === "working";
+    // One answer to whether the question card shows: it, the git buttons, the plan strip and the jump button agree.
+    const cardShown = this.card.shows(active);
+    const rows = [...this.agentRows(this.splitRows([...this.withPending(this.withScreenReply(shown.rows)), ...queuedRows], working))]
+      .filter(r => (r.kind !== "files" || shared("workflow.files-row") !== false)
+        && (r.kind !== "web" || shared("workflow.web-chips") !== false));
     if (this.note) rows.push({ kind: "note", text: this.note });
     const empty = rows.length === 0 || (rows.length === 1 && rows[0].kind === "note" && !this.reader.session.messages.length);
     keyRows(rows);
-    rows.splice(0, rows.length, ...rows.flatMap(r => r.kind === "tools" && this.reader.session.open[r.key] ? [r, ...stepRows(r)] : [r]));
+    if (this.pending && this.pendingRows?.pending === this.pending) this.pending.rowKey = this.pendingRows.rows.at(-1)?.key;
+    // An opened group's steps follow its web chips, which stay right under its title.
+    const expanded = [];
+    let steps = null;
+    for (const r of rows) {
+      if (steps && r.kind !== "web") { expanded.push(...steps); steps = null; }
+      expanded.push(r);
+      if (r.kind === "tools" && this.reader.session.open[r.key]) steps = stepRows(r);
+    }
+    if (steps) expanded.push(...steps);
+    rows.splice(0, rows.length, ...expanded);
+    // An agents card goes into the list as its parts (ui/agents-card.js), so each clickable piece has a key of its own.
+    const cardCtx = { t, open: this.reader.session.open, working, runs: this.agentRuns, tags: this.composer.routes.tags, agentActions: this.agentActions, flash: this.agentIndex.flashKey() };
+    rows.splice(0, rows.length, ...rows.flatMap(r => r.kind === "agents" ? agentsParts(r, cardCtx) : [r]));
     // The navigator (chat-list.js) floats 14 px in from the right and is 34 px wide. Once the centred column's side margin
     // can't hold it, the column keeps a lane on the right for it, always (not only while it shows), so rows never reflow.
     const width = Math.floor(this.width);
@@ -887,12 +1048,17 @@ export default class HerdrChat extends View {
       this.backdropSlow = !empty;
       cx.timer.after(0, () => this.backdrop.set_props(this.backdropProps()));
     }
+    // The pinned subagents (components/agent-index.js): at the window's bottom left when there's room beside the reply
+    // box, else over the list's bottom left.
+    const indexLeft = this.columnBox().left, indexAt = this.agentIndex.placeAt(indexLeft);
     const { body, measure } = this.list.render(cx, {
       rows, empty, t, inner, gutter, zoom: this.zoom, beforeScroll: () => this.noticeVisit(),
-      heightKey: m => `${m.key}${this.reader.session.open[m.key] ? ":open" : ""}${m.kind === "diagram" ? `:${diagramFor(m.text, t).state}` : ""}`,
+      // An agents card grows as its subagents report back: measured again whenever what's read of them changes.
+      heightKey: m => `${m.key}${this.reader.session.open[m.key] ? ":open" : ""}${m.kind === "message" && m.images?.length ? `:${m.images.map(p => (previewFile(this.composer.sent, p, target()?.machine) ? 1 : 0)).join("")}` : ""}${m.kind === "diagram" ? `:${diagramFor(m.text, t).state}` : ""}${m.kind === "tools" ? `:${thumbsKey(m.calls, target()?.machine)}` : ""}${m.kind === "web" ? `:${inner}` : ""}${m.kind === "agents-part" ? `:${this.agentRuns.version}:${working ? "w" : ""}:${this.reader.session.open[m.card.key] ? "o" : ""}` : ""}${m.route?.id || m.receipt ? `:${this.routeTelemetry.version}` : ""}`,
       waitsFor: m => m.kind === "diagram" && diagramFor(m.text, t).state === "queued",
-      row: m => row(m, { t, open: this.reader.session.open, width: this.width, sent: this.composer.sent, machine: target()?.machine, copied: this.copied, notesSent: this.sentNote,
-        repo: this.git.repoFor(target()?.cwd),
+      row: m => row(m, { t, open: this.reader.session.open, width: this.width, gutter, sent: this.composer.sent, machine: target()?.machine, copied: this.copied, notesSent: this.sentNote,
+        repo: this.git.repoFor(target()?.cwd), runs: this.agentRuns, routes: this.routeTelemetry, working, tags: this.composer.routes.tags,
+        agentActions: this.agentActions, sentPastes: sentPastes(this.key, shared),
         sendQueued: this.composer.canSendQueued() ? cx => this.composer.sendQueued(cx) : null }),
       onItemClick: (key, cx) => {
         const row = rows.find(r => r.key === key);
@@ -908,15 +1074,26 @@ export default class HerdrChat extends View {
           if (d.state === "ready") openDiagram(d);
           return;
         }
+        if (row?.kind === "files") { openDiff(row, target()?.address); return; }
+        if (row?.kind === "web") { this.webClick(rows, row, gutter, cx); return; }
         if (row?.kind === "diagram-tools") { this.diagramTool(key, row, this.diagramButtonAt(this.list.pointerX), cx); return; }
+        if (row?.kind === "agents-part") { this.agentPartClick(row, cx); return; }
+        // A sent message with folded pastes: a click folds or unfolds them.
+        if (row?.kind === "message" && row.role === "user" && splitSent(row.text, sentPastes(this.key, shared))) {
+          this.reader.session.open[key] = !this.reader.session.open[key]; cx.notify(); return;
+        }
+        if (row?.phase === "queued" && this.composer.canSendQueued() && this.queuedButtonAt(this.list.pointerX)) { this.composer.sendQueued(cx); return; }
         const opens = row?.kind === "tools" || (row?.kind === "step" && (this.reader.session.open[key] || stepHasBody(row.call)));
         if (opens) { this.reader.session.open[key] = !this.reader.session.open[key]; cx.notify(); }
       },
-      canJump: !this.card.showing && active?.status !== "blocked",
+      canJump: !cardShown && active?.status !== "blocked",
+      // The subagents pinned beside the transcript: a timeline in the left gutter, or a peek drawer when it's narrow.
+      overlay: indexAt === "list" ? () => this.agentIndex.render(t, { rows, list: this.list, left: indexLeft, height: this.list.listH }) : null,
     });
     const status = this.status(t, active);
     // The question card takes the whole line; otherwise the git buttons share it with the status, at its right.
-    const gitButtons = this.card.showing ? null : this.git.render(t, active);
+    const gitButtons = cardShown ? null : this.git.render(t, active);
+    const plan = cardShown ? null : this.extras.planStrip(t);
     return v_flex().id("herdr-chat-root").relative().size_full().min_h(0).rounded(10).border_1().border_color(t.border)
       .bg(t.background).text_color(t.foreground)
       .when(this.backdropShown, el => el.child(this.backdrop))
@@ -925,6 +1102,12 @@ export default class HerdrChat extends View {
       .on_size_change((size, cx) => { this.rootPx = size.width; const w = designPx(size.width, this.zoom); if (w >= 200 && Math.abs(w - this.width) > 8) { this.width = w; cx.notify(); } })
       .child(zoomProbe((zoom, cx) => { if (Math.abs(zoom - this.zoom) > 0.001) { this.zoom = zoom; if (this.rootPx) this.width = designPx(this.rootPx, zoom); cx.notify(); } }))
       .on_drop((e, cx) => this.composer.dropFiles(e.paths ?? [], cx))
+      // Ctrl-Shift-↑ / ↓: your previous / next message (the navigator's arrows), from the reply box or the list.
+      .on_key_down((e, cx) => {
+        if (!(e.modifiers.control && e.modifiers.shift) || e.modifiers.alt || e.modifiers.platform || (e.key !== "up" && e.key !== "down")) return;
+        cx.stop_propagation();
+        this.list.jumpMine(e.key === "up" ? -1 : 1, cx);
+      })
       .child(this.header(t, active).when(this.backdropShown && !empty, el => el.bg(t.background).rounded_t(10)))
       .when(empty && /^Opening/.test(this.note || ""), el => el.child(this.placeholder(t)))
       .when(empty && this.fresh(active), el => el.child(this.welcome(t, active)))
@@ -936,10 +1119,15 @@ export default class HerdrChat extends View {
       .when(Boolean(measure), el => el.child(measure))
       .child(v_flex().w_full().flex_none().items_center().px(24).pt(12).pb(14).gap(6)
         .when(this.backdropShown && !empty, el => el.bg(t.background).rounded_b(10))
+        .when(Boolean(plan), el => el.child(div().w_full().max_w(COLUMN).child(plan)))
         .child(h_flex().w_full().max_w(COLUMN).min_h(24).gap(8).items_center()
           .child(div().flex_1().min_w(0).child(status ?? div().w_full().h(24)))
           .when(Boolean(gitButtons), el => el.child(gitButtons)))
-        .child(this.composer.render(t, active, this.sessionLine(t, active, this.modelChip(t, active)))));
+        .child(this.composer.render(t, active, this.sessionLine(t, active, this.modelChip(t, active)))))
+      .when(!empty && indexAt === "window", el => {
+        const index = this.agentIndex.render(t, { rows, list: this.list, left: indexLeft, height: this.list.listH });
+        return index ? el.child(index) : el;
+      });
   }
 }
 

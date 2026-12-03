@@ -74,16 +74,17 @@ def strip(node):
         for v in node: strip(v)
     return node
 
-items = []  # (item, kind, mods, layouts, keys)
+items = []  # (item, kind, mods, layouts, keys, skills)
 for line in open(os.path.join(REPO, "items.conf")):
     w = line.split()
     if not w or w[0].startswith("#"): continue
-    mods = [x for x in w[2:] if x != "keys" and not x.startswith("layout:")]
+    mods = [x for x in w[2:] if x != "keys" and not x.startswith(("layout:", "skill:"))]
     layouts = [x[7:] for x in w[2:] if x.startswith("layout:")]
-    items.append((w[0], w[1], mods, layouts, "keys" in w[2:]))
+    skills = [x[6:] for x in w[2:] if x.startswith("skill:")]
+    items.append((w[0], w[1], mods, layouts, "keys" in w[2:], skills))
 
 home = {}  # mod -> the item that publishes it on its own (first listed)
-for item, kind, mods, _, _ in items:
+for item, kind, mods, _, _, _ in items:
     for m in mods: home.setdefault(m, item)
 
 def stamp(path, src):
@@ -103,7 +104,7 @@ def stamp(path, src):
 # copied into every mod that uses it: copies must not drift.
 for shared_file in ("update.js", "panel.js"):
     copies = {}
-    for item, kind, mods, _, _ in items:
+    for item, kind, mods, _, _, _ in items:
         for m in mods:
             f = os.path.join(REPO, item, "mods", m, shared_file)
             if os.path.isfile(f): copies.setdefault(open(f).read(), []).append(m)
@@ -111,9 +112,11 @@ for shared_file in ("update.js", "panel.js"):
         sys.exit(f"{shared_file} differs between mods: " + " / ".join(", ".join(sorted(set(v))) for v in copies.values()) + ". Copy one to the others.")
 
 index = {"repo": URL, "update": "tools/UPDATE.md", "mods": {}, "layouts": {}, "items": {}}
-for item, kind, mods, layouts, keys in items:
+for item, kind, mods, layouts, keys, skills in items:
     entry = {"kind": kind, "recipe": f"{item}/RECIPE.md", "mods": mods}
     if keys: entry["keys"] = f"{item}/keys.json"
+    # Claude Code skills the item ships: installed into ~/.claude/skills/<name>, updated with the item's first mod.
+    if skills: entry["skills"] = {k: f"{item}/skills/{k}" for k in skills}
     for m in mods:
         folder = os.path.join(REPO, item, "mods", m)
         v = stamp(os.path.join(folder, "mod.json"), {"repo": URL, "item": home[m], "mod": m})
@@ -154,7 +157,9 @@ for kind, table in (("mod", index["mods"]), ("layout", index["layouts"])):
         before = committed_version(meta)
         if before is None or before != e["version"]: continue
         # Mods: whatever changed in the folder; UPDATE.md and mod.json's "source" are stamped here.
-        changed = git("status", "--porcelain", "--", e["path"]).stdout.split("\n")
+        paths = [e["path"]] + (list(index["items"][e["item"]].get("skills", {}).values()) if kind == "mod" and e["item"] in index["items"]
+                               and index["items"][e["item"]]["mods"][:1] == [name] else [])
+        changed = git("status", "--porcelain", "--", *paths).stdout.split("\n")
         changed = [c for c in changed if c.strip() and not c.endswith("/UPDATE.md")]
         if changed: stale.append(f"{kind} {name} {e['version']}")
 if stale: sys.exit("changed without a new version: " + "; ".join(stale) + ". Bump \"version\" (and add a Changes entry).")

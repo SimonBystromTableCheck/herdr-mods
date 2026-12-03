@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, Popover } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout, agents, openOverlay, checking } from "herdr";
+import { theme, run, props, window, shared, setShared, updates, layout, agents, openOverlay, checking, exec, appHome, readTextFile } from "herdr";
 import { find, narrow } from "./layout.js";
 import { usageDays, usagePlace } from "./token-usage.js";
 import { usageDetails, usageSpark } from "./usage-card.js";
@@ -23,10 +23,67 @@ function toggleSidebar() {
 
 export default class WorkspaceChrome extends View {
   init(_props, cx) {
-    // The header copy remembers renamed Claude sessions for the History window (pond-history).
-    if (props()?.footer || checking()) return;
+    // The footer copy keeps the routing button's state; the header copy remembers renamed Claude sessions for the
+    // History window (pond-history).
+    if (props()?.footer) { if (!checking()) this.watchRouting(cx); return; }
+    if (checking()) return;
     recordSessionNames();
     cx.timer.every(5000, () => recordSessionNames());
+  }
+
+  /**
+   * The routing button's state, from the route telemetry (mods/agent-chat/model/route_telemetry.py status): routes under
+   * way, and hits and misses since the Routing window (pond-routing) was last opened (shared "routing.seenAt", which
+   * it sets). Asked every 30 s, every 5 s while a route runs, and at once when the window is opened; not while hidden.
+   */
+  watchRouting(cx) {
+    this.routing = null; this.routingAt = 0; this.routingSeen = undefined;
+    // The button shows only with the Routing window (mods/pond-routing) and the telemetry it reads (agent-chat) installed:
+    // looked for at start and every 30 s, so installing either brings it in.
+    this.routingInstalled = false; this.installedAt = 0;
+    const lookForRouting = (cx) => {
+      this.installedAt = Date.now();
+      cx.spawn(async (cx) => {
+        const has = async path => (await readTextFile(`${appHome()}/${path}`).then(() => true, () => false));
+        const installed = (await has("mods/pond-routing/mod.json")) && (await has("mods/agent-chat/model/route_telemetry.py"));
+        if (installed !== this.routingInstalled) { this.routingInstalled = installed; this.routingAt = 0; cx.notify(); }
+      });
+    };
+    lookForRouting(cx);
+    const poll = (cx) => {
+      if (Date.now() - this.installedAt > 30000) lookForRouting(cx);
+      if (!this.routingInstalled) return;
+      const seen = shared("routing.seenAt") ?? null;
+      const due = Date.now() - this.routingAt > ((this.routing?.running ?? 0) > 0 ? 5000 : 30000);
+      if (this.routingBusy || window()?.visible === false || (!due && seen === this.routingSeen)) return;
+      this.routingBusy = true; this.routingAt = Date.now(); this.routingSeen = seen;
+      cx.spawn(async (cx) => {
+        try {
+          const args = ["-I", `${appHome()}/mods/agent-chat/model/route_telemetry.py`, "status", ...(seen ? ["--since", seen] : [])];
+          const r = await exec("python3", args, { timeout: 20000 });
+          const { at: _at, ...next } = r.code === 0 ? JSON.parse(r.stdout) : {};
+          const value = r.code === 0 ? next : null;
+          if (JSON.stringify(value) !== JSON.stringify(this.routing)) { this.routing = value; cx.notify(); }
+        } catch {} finally { this.routingBusy = false; }
+      });
+    };
+    poll(cx);
+    cx.timer.every(2000, poll);
+  }
+
+  /** The footer's routing button: opens the Routing window; a spinner while a route runs, else misses or a green dot. */
+  routeButton(t, size) {
+    const s = this.routing ?? {}, n = s.routes ?? 0, misses = s.misses ?? 0, running = (s.running ?? 0) > 0;
+    const tip = running ? `Routing · ${s.running} running` : misses ? `Routing · ${misses} of ${n} missed since you looked`
+      : n ? `Routing · ${s.hits} of ${n} hit since you looked` : "Routing";
+    return div().id("routing").relative().size(size).flex_none().flex().items_center().justify_center().rounded(7).cursor_pointer()
+      .text_color(running ? t.working : t.muted).hover(st => st.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .on_click(() => run("mod.open", { name: "pond-routing" }))
+      .child(svg("mods/pond-chrome/icons/route.svg").size(15))
+      .when(running, el => el.child(svg("mods/pond-chrome/icons/spinner.svg").absolute().top(1).left(1).size(size - 2).text_color(t.working).spin(1100)))
+      .when(!running && misses > 0, el => el.child(div().absolute().top(0).right(-2).min_w(14).h(14).px(3).flex().items_center().justify_center()
+        .rounded(7).bg("#dc3c3d").border_2().border_color(t.surface).text_size(8.5).font_semibold().text_color("#ffffff").child(String(misses))))
+      .when(!running && !misses && n > 0, el => el.child(div().absolute().top(3).right(3).size(6).rounded_full().bg("#0aac23")));
   }
 
   button(id, label, action, size = 26, tip = null) {
@@ -80,7 +137,8 @@ export default class WorkspaceChrome extends View {
           ? h_flex().gap(5).items_center().child(div().size(6).rounded_full().bg(t.accent)).child(div().text_size(11).text_color(t.dim).child("update"))
           : null))
         .child(item("machine", "server", "Add machine", actions.machine))
-        .child(item("pond", "settings", "Pond settings", actions.pond)));
+        .child(item("pond", "settings", "Pond settings", actions.pond))
+        .when(this.routingInstalled, el => el.child(item("routing", "route", "Routing", actions.routing))));
   }
 
   render() {
@@ -97,6 +155,7 @@ export default class WorkspaceChrome extends View {
         settings: () => run("app.settings"),
         machine: () => run("mod.open", { name: "machine-add" }),
         pond: () => openOverlay({ mod: "pond-settings", kind: "dialog", width: 640, height: 600 }),
+        routing: () => run("mod.open", { name: "pond-routing" }),
       };
       if (collapsed) return h_flex().size_full().bg(t.surface).items_center().justify_center().child(this.railMenu(t, ready, actions));
       const gear = icon("settings", "settings", ready ? "Settings · update ready" : "Settings", actions.settings, ready);
@@ -106,7 +165,7 @@ export default class WorkspaceChrome extends View {
         .hover(s => s.bg(t.hover)).cursor_pointer().tooltip("Pond settings").on_click(actions.pond)
         .child(div().w(15).h(14).relative().overflow_hidden()
           .child(div().absolute().left(-7).top(0).child(duckMood("content", 14, { still: true }))));
-      return h_flex().size_full().bg(t.surface).items_center().gap(2).px(12).child(gear).child(machine).child(pond)
+      return h_flex().size_full().bg(t.surface).items_center().gap(2).px(12).child(gear).child(machine).child(pond).when(this.routingInstalled, el => el.child(this.routeButton(t, size)))
         .when(usagePlace(shared("harness.usage")) === "footer", el => el.child(div().flex_1()).child(this.usage(t, 12)));
     }
     return h_flex().size_full().bg(t.surface).pl(collapsed ? 6 : 12).pr(10).gap(4).items_center().text_size(13.5)

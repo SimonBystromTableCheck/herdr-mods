@@ -24,6 +24,7 @@ Everything personal lives on this machine, under ~/.cvm (never in the mod folder
   profile-var <profile> <file>    set/rename/remove one variable ({"name","value"|null,"old"?} in <file>, then deleted)
   set-key <profile> <file>        read the key from <file> (then deleted) into the profile
   models <profile>                the profile's gateway catalog (GET /v1/models)
+  catalog <profile>               the profile's models: its gateway's, else claude.ai's (Claude Code's cache)
   router                          agent-router + keepalive options (claude plugin configure --json)
   router-set <plugin> <json>      save options (claude plugin configure --values-stdin)
   install-hook                    (re)install the terminal-labelling env.d hook
@@ -815,19 +816,58 @@ def claude_client_ua():
 _CLAUDE_UA = None
 
 
-def cmd_models(name):
-    need_profile(name)
-    vals = parse_env(f"{PROFILES}/{name}.env")
-    base = vals.get("ANTHROPIC_BASE_URL")
-    if not base:
-        fail(f"{name} has no gateway URL")
+def gateway_models(vals):
     try:
-        data = json.loads(fetch(f"{base.rstrip('/')}/v1/models?limit=1000",
+        data = json.loads(fetch(f"{vals['ANTHROPIC_BASE_URL'].rstrip('/')}/v1/models?limit=1000",
                                 {**key_headers(vals), "User-Agent": claude_client_ua()}, timeout=15))
     except Exception as e:  # noqa: BLE001
         fail(f"Model list failed: {e}")
-    out(models=[{"id": m["id"], "name": m.get("display_name") or m["id"], "context": m.get("max_input_tokens")}
-                for m in data.get("data", [])])
+    return [{"id": m["id"], "name": m.get("display_name") or m["id"], "context": m.get("max_input_tokens")}
+            for m in data.get("data", [])]
+
+
+def cmd_models(name):
+    need_profile(name)
+    vals = parse_env(f"{PROFILES}/{name}.env")
+    if not vals.get("ANTHROPIC_BASE_URL"):
+        fail(f"{name} has no gateway URL")
+    out(models=gateway_models(vals))
+
+
+# Claude Code caches claude.ai's model catalog per account (<account>-<org>-cc.json); used when there's none, or it's unreadable.
+CLAUDE_AI_CATALOG = f"{HOME}/.claude/cache/model-catalog"
+CLAUDE_AI_MODELS = [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"),
+                    ("claude-haiku-5-5", "Haiku 5.5"), ("claude-fable-5-2", "Fable 5.2")]
+
+
+def claude_ai_models():
+    """(source, models): the newest cached claude.ai catalog, else the built-in list."""
+    best = (0, None)
+    try:
+        names = [n for n in os.listdir(CLAUDE_AI_CATALOG) if n.endswith("-cc.json")]
+    except OSError:
+        names = []
+    for n in names:
+        d = read_json(f"{CLAUDE_AI_CATALOG}/{n}")
+        try:
+            models, at = d["catalog"]["config"]["models"], float(d.get("fetchedAt") or 0)
+        except (TypeError, KeyError, ValueError):
+            continue
+        if isinstance(models, list) and models and at >= best[0]:
+            best = (at, models)
+    if best[1]:
+        return "claude.ai", [{"id": m["id"], "name": m.get("name") or m["id"],
+                              "context": (m.get("runtime") or {}).get("max_input_tokens")}
+                             for m in best[1] if isinstance(m, dict) and m.get("id")]
+    return "built-in", [{"id": i, "name": n, "context": None} for i, n in CLAUDE_AI_MODELS]
+
+
+def cmd_catalog(name):
+    need_profile(name)
+    vals = parse_env(f"{PROFILES}/{name}.env")
+    source, models = ("gateway", gateway_models(vals)) if vals.get("ANTHROPIC_BASE_URL") else claude_ai_models()
+    seen = set()
+    out(profile=name, source=source, models=[m for m in models if not (m["id"] in seen or seen.add(m["id"]))])
 
 
 def key_headers(vals):
@@ -1145,7 +1185,7 @@ def main(argv):
         "install": (lambda v, u=None: cmd_install(v, u == "--use"), 1, 2), "use-version": (cmd_use_version, 1, 1),
         "uninstall": (cmd_uninstall, 1, 1), "update": (cmd_update, 1, 1), "set-key": (cmd_set_key, 2, 2),
         "profile-var": (cmd_profile_var, 2, 2),
-        "models": (cmd_models, 1, 1), "router": (cmd_router, 0, 0), "router-set": (cmd_router_set, 2, 2),
+        "models": (cmd_models, 1, 1), "catalog": (cmd_catalog, 1, 1), "router": (cmd_router, 0, 0), "router-set": (cmd_router_set, 2, 2),
         "install-hook": (cmd_install_hook, 0, 0), "usage": (cmd_usage, 1, 1),
         "usage-detect": (cmd_usage_detect, 1, 1), "usage-setup": (cmd_usage_setup, 2, 2),
         "usage-remove": (cmd_usage_remove, 1, 1),

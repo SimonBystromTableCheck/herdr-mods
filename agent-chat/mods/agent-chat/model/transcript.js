@@ -11,11 +11,11 @@ export const KINDS = {
   todo:   { icon: "circle-check", label: "Updated the to-do list", one: "", many: "" },
   other:  { icon: "settings",    label: "Used",    one: "tool",     many: "tools" },
 };
-export const STEP = { think: "Thought", shell: "Bash", read: "Read", edit: "Edit", search: "Search", web: "Web", image: "View", agent: "Agent", todo: "Todos", other: "Tool" };
+export const STEP = { think: "Thought", say: "Said", shell: "Bash", read: "Read", edit: "Edit", search: "Search", web: "Web", image: "View", agent: "Agent", todo: "Todos", other: "Tool" };
 
 /** A group of steps in a few words: "Ran 2 commands, edited main.js". */
 export function summary(steps) {
-  const calls = steps.filter(c => c.k !== "think");
+  const calls = steps.filter(c => c.k !== "think" && c.k !== "say");
   if (!calls.length) return "Thought process";
   const order = [], counts = {}, files = {};
   for (const c of calls) {
@@ -92,6 +92,46 @@ export function foldActivity(messages) {
     else group.calls.push(...m.calls);
   }
   return out;
+}
+
+/** A short line the agent wrote between two runs of steps ("Now the reader."): at most two lines, no code. */
+const NARRATION_CHARS = 280;
+const narration = m => m?.kind === "message" && m.role !== "user" && Boolean(m.text?.trim()) && m.text.length <= NARRATION_CHARS
+  && !m.text.includes("```") && !m.images?.length && m.text.split("\n").filter(l => l.trim()).length <= 2;
+
+/**
+ * Folds each short line the agent wrote between two groups of steps into one group: the line becomes a "say" step, so a
+ * turn of "Let me check X" / steps / "Now Y" / steps reads as one line until opened. The reply's last words, and any
+ * longer text, stay messages of their own. New rows, so the session's own rows are left as they were.
+ */
+export function foldNarration(rows) {
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    const m = rows[i], prev = out[out.length - 1], next = rows[i + 1];
+    if (prev?.kind === "tools" && next?.kind === "tools" && narration(m)) {
+      out[out.length - 1] = { kind: "tools", calls: [...prev.calls, { k: "say", d: "", o: m.text.trim() }, ...next.calls] };
+      i++;
+      continue;
+    }
+    out.push(m);
+  }
+  return out;
+}
+
+/** A web call's address (WebFetch) or null (a WebSearch's query). */
+export const webUrl = c => (/^https?:\/\//i.test(c?.d ?? "") ? c.d : null);
+
+/**
+ * After each group of steps, a row of its web pages (each fetch and search once), shown whether the group is open or
+ * not. Sub-agents get their cards from model/runs.js (withAgentCards).
+ */
+export function withExtras(rows) {
+  return rows.flatMap(m => {
+    if (m.kind !== "tools") return [m];
+    const seen = new Set(), web = [];
+    for (const c of m.calls) if (c.k === "web" && c.d && !seen.has(c.d)) { seen.add(c.d); web.push(c); }
+    return web.length ? [m, { kind: "web", calls: web }] : [m];
+  });
 }
 
 export const OUTPUT_LINES = 6, OUTPUT_CHARS = 700, THOUGHT_CHARS = 360, THOUGHT_LINES = 4;
@@ -193,15 +233,29 @@ export function splitCode(text) {
  */
 export function withCopyRows(rows, working) {
   const out = [];
-  let texts = [], stats = null;
+  let texts = [], stats = null, edits = new Map(), prompt = "";
   const close = last => {
-    if (texts.length && !(last && working)) out.push({ kind: "copy", text: texts.join("\n\n"), ...(stats ? { stats } : {}) });
-    texts = []; stats = null;
+    if (texts.length && !(last && working)) {
+      out.push({ kind: "copy", text: texts.join("\n\n"), ...(stats ? { stats } : {}) });
+      if (edits.size) out.push({ kind: "files", files: [...edits.values()], prompt });
+    }
+    texts = []; stats = null; edits = new Map();
   };
   for (const m of rows) {
     if (m.kind === "stats") { stats = { secs: m.secs, out: m.out, tps: m.tps }; continue; }
+    if (m.kind === "tools") for (const c of m.calls ?? []) {
+      if (c.k !== "edit" || !(c.p || c.d)) continue;
+      const key = c.p || c.d, e = edits.get(key) ?? { path: key, name: c.d || key.split("/").pop(), add: 0, del: 0, hunks: [] };
+      const n = editCounts(c);
+      e.add += n.add; e.del += n.del;
+      if (c.new != null) e.hunks.push({ a: "", b: c.new, whole: true });
+      else for (const h of c.diff ?? []) e.hunks.push({ a: h.a ?? "", b: h.b ?? "" });
+      if (c.more) e.more = (e.more ?? 0) + c.more;
+      edits.set(key, e);
+    }
     if (m.kind === "message" && m.role === "user") {
       close(false); out.push(m);
+      prompt = String(m.text ?? "").trim().slice(0, 300);
       if (m.text?.trim()) out.push({ kind: "copy", text: m.text.trim(), prompt: true, ...(m.at ? { at: m.at } : {}) });
       continue;
     }
@@ -210,4 +264,18 @@ export function withCopyRows(rows, working) {
   }
   close(true);
   return out;
+}
+
+/** Lines an edit call adds and removes: a Write counts its new text; a hunk counts the lines not on both sides. */
+export function editCounts(c) {
+  const lines = x => (x ? String(x).replace(/\n$/, "").split("\n") : []);
+  if (c.new != null) return { add: lines(c.new).length, del: 0 };
+  let add = 0, del = 0;
+  for (const h of c.diff ?? []) {
+    const a = lines(h.a), b = lines(h.b), left = new Map();
+    for (const l of a) left.set(l, (left.get(l) ?? 0) + 1);
+    for (const l of b) { const n = left.get(l) ?? 0; if (n > 0) left.set(l, n - 1); else add++; }
+    for (const n of left.values()) del += n;
+  }
+  return { add, del };
 }

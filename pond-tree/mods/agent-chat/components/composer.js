@@ -8,11 +8,13 @@ import { imageStyle, canMirror, withImages, draftPastes, textOfBox, readBack, vi
 import { savedDraft, storeDraft, keptImages } from "../draft.js";
 import { IMAGE_FILE, DOC_FILE, attachDir, attachName, ATTACH_DIR, keepSent, sentNames, fetchSent, previewName, previewFile, staleSent, dropSent } from "../images.js";
 import { caretOf, lineMove } from "../model/caret.js";
-import { COLUMN, icon } from "../ui/primitives.js";
+import { COLUMN, icon, mono } from "../ui/primitives.js";
 import { SkillMenu } from "./skill-menu.js";
+import { RouteBar } from "./route-bar.js";
 import { askDaemon } from "./session-reader.js";
 import { passKey, passKeys, passAction, bindComposerKeys } from "../keys.js";
 import { skillToken } from "../model/skills.js";
+import { foldable, tokenFor, inserted, isClip, referenced, expand, tokenAt, lineCount, recordSent } from "../model/pastes.js";
 
 const DRAFT_PAUSE = 400;
 // Text other mods hand an agent (see takeInbox), and how long a hand-off waits for the view to settle first.
@@ -40,6 +42,7 @@ export class Composer {
         const v = this.input.value(), s = v.replace(/\r?\n$/, "");
         if (s !== v) this.input.set_value(s);
       }
+      this.foldPaste(cx);
       // Typing takes the agent's suggested prompt away, as typing in its own box does.
       if (this.hint && this.input.value().trim()) { this.hint = ""; this.hintToken++; }
       this.keepDraft(cx);
@@ -48,7 +51,10 @@ export class Composer {
     this.input.on("paste_other", (_e, cx) => { if (Date.now() - (this.imagePasteAt ?? 0) > 800) this.pasteImage(cx); });
     bindComposerKeys(cx);
     this.menu = new SkillMenu(this);
+    this.routes = new RouteBar(this, cx);
     this.attachments = []; this.drafts = new Map();
+    // Long pastes folded to "[Pasted text #n +k lines]" in the box, per session (number → text), and the box's last value.
+    this.pastesBy = new Map(); this.lastValue = "";
     this.mirror = null; this.mirrorChain = Promise.resolve();
     // The agent's suggested next prompt (its own box's dim hint), per session: shown while the box is empty.
     this.hint = ""; this.hintKey = ""; this.hintToken = 0; this.wasWorking = false;
@@ -57,6 +63,74 @@ export class Composer {
     this.sent = new Set(); this.fetching = new Set();
     cx.spawn(async cx => { for (const n of await sentNames()) this.sent.add(n); this.sentReady = true; await this.pruneSent(); cx.notify(); });
     cx.timer.every(SENT_PRUNE_EVERY, () => { this.pruneSent(); });
+  }
+
+  /** Session `key`'s folded pastes (number → text). */
+  pastes(key = this.host.key) {
+    const k = key ?? "";
+    let m = this.pastesBy.get(k);
+    if (!m) this.pastesBy.set(k, m = new Map());
+    return m;
+  }
+
+  /** `text` (the box's, by default) with its folded pastes put back: what's actually sent. */
+  expandPastes(text = this.input.value(), key = this.host.key) {
+    return expand(text, this.pastes(key));
+  }
+
+  /** The folded pastes `text` still refers to, as kept with a draft. */
+  pastesFor(text, key = this.host.key) {
+    const m = this.pastes(key), out = {};
+    for (const n of referenced(text)) if (m.has(n)) out[n] = m.get(n);
+    return out;
+  }
+
+  /**
+   * A long paste just landed in the box (the clipboard's text, many lines or characters): it's swapped for a token, as
+   * Claude Code's own input does, and kept aside until sending. Watches the box's changes rather than ⌘V, since the
+   * textarea handles the paste key before the box's key handler sees it.
+   */
+  foldPaste(cx) {
+    const prev = this.lastValue ?? "", next = this.input.value();
+    this.lastValue = next;
+    const ins = inserted(prev, next);
+    if (!ins || !foldable(ins.text)) return;
+    let clip;
+    try { clip = cx.read_from_clipboard(); } catch { return; }
+    if (!isClip(ins.text, clip)) return;
+    const m = this.pastes(), n = Math.max(0, ...m.keys()) + 1;
+    m.set(n, ins.text.replace(/\r\n?/g, "\n"));
+    const token = tokenFor(n, ins.text), value = next.slice(0, ins.start) + token + next.slice(ins.end);
+    this.lastValue = value;
+    this.input.set_value(value);
+    this.input.set_selected_range({ start: ins.start + token.length, end: ins.start + token.length });
+  }
+
+  /** A folded paste's chip clicked: its text goes back into the box in place of its token. */
+  unfoldPaste(n, cx) {
+    const v = this.input.value(), at = tokenAt(v, n), text = this.pastes().get(n);
+    if (!at || text == null) return;
+    const value = v.slice(0, at.start) + text + v.slice(at.end);
+    this.lastValue = value;
+    this.input.set_value(value);
+    this.input.set_selected_range({ start: at.start + text.length, end: at.start + text.length });
+    this.pastes().delete(n);
+    this.input.focus();
+    this.keepDraft(cx);
+    cx.notify();
+  }
+
+  /** A folded paste's ×: its token leaves the box (and a space after it). */
+  dropPaste(n, cx) {
+    const v = this.input.value(), at = tokenAt(v, n);
+    if (at) {
+      const end = v[at.end] === " " ? at.end + 1 : at.end, value = v.slice(0, at.start) + v.slice(end);
+      this.lastValue = value;
+      this.input.set_value(value);
+    }
+    this.pastes().delete(n);
+    this.keepDraft(cx);
+    cx.notify();
   }
 
   /** Whether the box holds nothing to send. */
@@ -105,6 +179,7 @@ export class Composer {
     const text = this.hint.replace(/^Try\s+"(.*)"$/, "$1");
     this.hint = ""; this.hintToken++;
     this.input.set_value(text);
+    this.input.set_selected_range({ start: text.length, end: text.length });
     this.input.focus();
     cx.notify();
   }
@@ -131,7 +206,7 @@ export class Composer {
   }
 
   pushDraft(t, session, cx) {
-    const text = this.input.value(), images = this.attachments.slice();
+    const text = this.expandPastes(), images = this.attachments.slice();
     const sig = `${text}\u0000${images.map(a => a.file).join("|")}`;
     if (this.mirror?.session === session && this.mirror.sig === sig) return;
     this.queueMirror(cx, async () => {
@@ -164,7 +239,7 @@ export class Composer {
       const dropped = this.attachments.filter(a => m?.images.includes(a) && !kept.includes(a));
       this.forget(dropped);
       this.attachments = [...new Set([...kept, ...this.attachments.filter(a => !m?.images.includes(a))])];
-      if (text !== this.input.value()) this.input.set_value(text);
+      if (text !== this.expandPastes()) { this.lastValue = text; this.input.set_value(text); }
       const sig = `${text}\u0000${this.attachments.map(a => a.file).join("|")}`;
       this.mirror = { ...(m ?? { session, images: [], paths: [], pasted: "", textBox: "" }), session, sig, box, foreign: false };
       this.keepDraft(cx);
@@ -220,7 +295,8 @@ export class Composer {
     cx.spawn(async cx => {
       await cx.sleep(DRAFT_PAUSE);
       if (token !== this.draftToken || key !== this.host.key) return;
-      storeDraft(key, { text: this.input.value(), attachments: this.attachments });
+      const text = this.input.value();
+      storeDraft(key, { text, attachments: this.attachments, pastes: this.pastesFor(text, key) });
     });
   }
 
@@ -232,6 +308,10 @@ export class Composer {
       else this.drafts.delete(from);
     }
     const draft = key ? this.drafts.get(key) ?? savedDraft(key) : null;
+    // A draft kept across a reload brings its folded pastes back with it.
+    if (draft?.pastes && key) for (const [n, text] of Object.entries(draft.pastes)) if (!this.pastes(key).has(Number(n))) this.pastes(key).set(Number(n), text);
+    this.routes.reset();
+    this.lastValue = draft?.text ?? "";
     this.input.set_value(draft?.text ?? "");
     this.attachments = draft?.attachments ?? [];
     this.mirror = null;
@@ -363,10 +443,45 @@ export class Composer {
     });
   }
 
+  /** The folded pastes the box refers to now, in its order: { n, text }. */
+  foldedPastes() {
+    const m = this.pastes();
+    return [...new Set(referenced(this.input.value()))].filter(n => m.has(n)).map(n => ({ n, text: m.get(n) }));
+  }
+
+  /**
+   * A folded paste as a card beside the attachments: its number, size and first line; hover shows more of it, a click
+   * unfolds it into the box, × takes it out.
+   */
+  pasteChip(t, { n, text }) {
+    const lines = lineCount(text), chars = text.length;
+    const size = chars >= 1000 ? `${(chars / 1000).toFixed(chars >= 10000 ? 0 : 1)}k chars` : `${chars} chars`;
+    const first = text.split("\n").map(l => l.trim()).find(Boolean) ?? "";
+    const shown = text.split("\n").slice(0, 12).join("\n");
+    const preview = `${shown.length > 900 ? `${shown.slice(0, 900)}…` : shown}${lines > 12 ? `\n… ${lines - 12} more lines` : ""}\n\nClick to put it back in the box`;
+    return v_flex().id(`paste-${n}`).relative().w(176).h(64).flex_none().px(10).py(8).gap(3).rounded(10).cursor_pointer()
+      .border_1().border_color(t.border).bg(t.raised).hover(s => s.border_color(t.input).bg(t.hover))
+      .tooltip(preview)
+      .on_click((_e, cx) => this.unfoldPaste(n, cx))
+      .child(h_flex().gap(6).items_center().pr(18)
+        .child(icon("file-text", 12, t.accent))
+        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child("Pasted text"))
+        .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(`#${n}`)))
+      .child(div().w_full().truncate().font_family(mono()).text_size(10.5).text_color(t.muted).child(first))
+      .child(div().font_family(mono()).text_size(10.5).text_color(t.dim).child(`${lines} line${lines === 1 ? "" : "s"} · ${size}`))
+      .child(div().id(`paste-remove-${n}`).absolute().top(6).right(6).size(18).flex().items_center().justify_center()
+        .rounded(9).bg(t.background).border_1().border_color(t.border).cursor_pointer()
+        .hover(s => s.border_color(t.input))
+        .tooltip("Remove this paste")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dropPaste(n, cx); })
+        .child(icon("close", 10, t.muted)));
+  }
+
   attachmentStrip(t) {
     // An image shows its preview; a PDF (no preview copy) its file icon and extension.
     const ext = (name) => String(name).replace(/^.*\./, "").toUpperCase().slice(0, 4) || "FILE";
     return h_flex().w_full().flex_wrap().gap(8).pt(2).pb(4)
+      .children(this.foldedPastes().map(p => this.pasteChip(t, p)))
       .children(this.attachments.map((a, i) => div().id(`attachment-${i}`).relative().size(64).flex_none().rounded(10).overflow_hidden()
         .border_1().border_color(t.border).bg(t.raised)
         .tooltip(a.name)
@@ -383,7 +498,7 @@ export class Composer {
 
   /** ↑ (dir -1) or ↓ (+1) in the reply box: the skill menu's selection while it's open. */
   lineKey(dir, cx) {
-    if (this.menu.move(target(), dir, cx)) return;
+    if (this.menu.move(target(), dir, cx) || this.routes.move(target(), dir, cx)) return;
     const { start, end } = caretOf(this.input);
     const from = dir < 0 ? start : end;
     const goal = this.lineGoal && this.lineGoal.at === from ? this.lineGoal.column : null;
@@ -392,12 +507,33 @@ export class Composer {
     this.lineGoal = { at, column };
   }
 
+  /** → while tags are suggested: adds them with the caret at the end of the text, else moves the caret as usual. */
+  rightKey(cx) {
+    const value = this.input.value(), { start, end } = caretOf(this.input);
+    if (start === end && end >= value.length && this.routes.acceptPending(target(), cx)) return;
+    // The binding took → from the textarea, so move the caret here: collapse a selection to its end, else one character
+    // (a surrogate pair counts as one).
+    let at = end;
+    if (start === end && at < value.length) at += /[\uD800-\uDBFF]/.test(value[at]) ? 2 : 1;
+    this.input.set_selected_range({ start: at, end: at });
+    this.lineGoal = null;
+    cx.notify();
+  }
+
   /** Enter (without Shift): sends, and never leaves a new line in the box. */
   enter(cx) {
     this.enterAt = Date.now();
     const v = this.input.value(), s = v.replace(/\r?\n$/, "");
     if (s !== v) this.input.set_value(s);
     if (this.menu.accept(target(), cx)) return;
+    if (this.routes.pick(target(), cx)) return;
+    this.submit(cx);
+  }
+
+  /** The send button and Enter: a routed task when route tags are accepted (route-bar.js), else a plain message. */
+  submit(cx) {
+    if (this.routes.send(target(), cx)) return;
+    this.routes.logPlain(target(), cx);
     this.send(cx);
   }
 
@@ -407,30 +543,35 @@ export class Composer {
   }
 
   send(cx, preset = null) {
-    const t = target(), typed = preset ?? this.input.value().trim(), attached = preset ? [] : this.attachments.slice();
+    // raw: the box as typed (folded pastes as tokens), put back if sending fails; typed: what's sent, pastes unfolded.
+    const raw = preset ? "" : this.input.value();
+    const t = target(), typed = preset ?? this.expandPastes(raw).trim(), attached = preset ? [] : this.attachments.slice();
     if (!t || (!typed && !attached.length) || this.host.sending) return;
     this.host.sending = true;
     this.hint = ""; this.hintToken++;
     if (!preset) {
       this.input.set_value("");
+      this.routes.reset();
       this.attachments = this.attachments.filter(a => !attached.includes(a));
       this.keepDraft(cx);
     }
     cx.notify();
     const owner = this.host.key;
-    if (typed && t.status !== "blocked" && !typed.startsWith("/")) this.host.showPending(owner, typed);
+    // Its folded pastes are remembered, so the message's bubble folds them too (ui/rows.js).
+    if (raw) recordSent(owner, Object.values(this.pastesFor(raw, owner)), shared, setShared);
+    if (typed && t.status !== "blocked" && !typed.startsWith("/")) this.host.showPending(owner, typed, attached.filter(a => a.rel).map(a => a.rel));
     const restore = () => {
       this.host.dropPending(owner, typed);
       if (this.host.key !== owner) {
         const d = this.drafts.get(owner) ?? { text: "", attachments: [] };
-        this.drafts.set(owner, { text: d.text.trim() ? d.text : typed, attachments: [...attached, ...d.attachments] });
-        storeDraft(owner, this.drafts.get(owner));
+        this.drafts.set(owner, { text: d.text.trim() ? d.text : raw || typed, attachments: [...attached, ...d.attachments] });
+        storeDraft(owner, { ...this.drafts.get(owner), pastes: this.pastesFor(this.drafts.get(owner).text, owner) });
         return;
       }
       if (preset) return;
-      if (!this.input.value().trim()) this.input.set_value(typed);
+      if (!this.input.value().trim()) { this.lastValue = raw || typed; this.input.set_value(raw || typed); }
       this.attachments = [...attached.filter(a => !this.attachments.includes(a)), ...this.attachments];
-      storeDraft(owner, { text: this.input.value(), attachments: this.attachments });
+      storeDraft(owner, { text: this.input.value(), attachments: this.attachments, pastes: this.pastesFor(this.input.value(), owner) });
     };
     cx.spawn(async cx => {
       try {
@@ -471,10 +612,27 @@ export class Composer {
   }
 
   /**
+   * Sends the agent a message of the chat's own (a subagent stop request) without touching what the person is writing:
+   * the agent's box is cleared first, the chat's draft stays in the composer.
+   */
+  async sendAside(t, text) {
+    if (canMirror(t.harness)) {
+      await this.mirrorChain;
+      if (this.mirror?.session === sessionOf(t) && this.mirror.foreign)
+        throw new Error(`${t.label}'s input box has an image pasted in the terminal. Clear it there first.`);
+      if ((await inputBox("set", t, "[]")).ok) this.mirror = null;
+    }
+    const r = await sendMessage(t, text, false);
+    if (r.code !== 0) throw new Error((r.stderr || "").trim() || "Send failed");
+  }
+
+  /**
    * After a message reaches the agent: its box starts empty, its images are kept for the conversation, and the list
    * follows it.
    */
   delivered(t, attached, placed, cx) {
+    const m = this.pastes(), still = new Set(referenced(this.input.value()));
+    for (const n of [...m.keys()]) if (!still.has(n)) m.delete(n);
     this.mirror = { session: sessionOf(t), sig: "\u0000", images: [], paths: [], pasted: "", textBox: "", box: "", foreign: false };
     this.keepSent(attached, placed, t, cx);
     this.host.list.follow();
@@ -492,28 +650,44 @@ export class Composer {
   render(t, active, footer = null) {
     const ready = (Boolean(this.input.value().trim()) || this.attachments.length > 0) && !this.host.sending && Boolean(active);
     const stopping = active?.status === "working" && !this.input.value().trim() && !this.attachments.length;
-    // An empty box shows the agent's suggested next prompt.
-    const hint = this.blank() ? this.hint : "";
-    const menu = this.menu.render(t, active);
+    // An empty box shows the agent's suggested next prompt; not while the card is up, where the box's dim text is the
+    // blocked screen's own prompt ("Resend your message to try again"), not a suggestion.
+    const hint = this.blank() && !this.host.card.shows(active) ? this.hint : "";
+    const menu = this.menu.render(t, active) ?? this.routes.menu(t, active);
+    const plan = menu ? null : this.routes.plan(t, active);
+    const tags = this.routes.chips(t, active);
+    // Tab is ours only while a menu is open (the skill menu or the # menu); → only while tags are suggested. Then the
+    // box carries HerdrChatTab / HerdrChatTags and keys.js's binding matches; otherwise the textarea's own key runs.
+    // Tab also takes the agent's suggested next prompt while the empty box shows it, as Tab does in Claude Code itself.
+    const canTab = Boolean(this.menu.view(active) || this.routes.view(active) || hint);
+    const canTags = this.routes.pending(active).length > 0;
+    const context = `HerdrChatReply${canTab ? " HerdrChatTab" : ""}${canTags ? " HerdrChatTags" : ""}`;
     return v_flex().w_full().max_w(COLUMN).gap(6).relative()
       .when(Boolean(menu), el => el.child(menu))
+      .when(Boolean(plan), el => el.child(plan))
       .child(h_flex().id("composer-box").w_full().pl(16).pr(8).py(8).gap(8).items_end().rounded(18).border_1().border_color(this.focused ? t.accent : t.input)
         .bg(this.host.backdropShown ? `${t.surface.slice(0, 7)}a6` : t.surface)
         .child(v_flex().flex_1().min_w(0)
-          .when(this.attachments.length > 0, el => el.child(this.attachmentStrip(t)))
+          .when(this.attachments.length > 0 || this.foldedPastes().length > 0, el => el.child(this.attachmentStrip(t)))
+          .when(Boolean(tags), el => el.child(tags))
           // The agent's suggested next prompt: the dim line its own input box shows (a textarea draws over anything
           // laid on it, so the suggestion sits above the box, where the text starts).
           .when(Boolean(hint), el => el.child(div().id("composer-hint").w_full().pb(2).truncate().cursor_pointer()
-            .text_size(12.5).text_color(t.dim).tooltip("Click to use this suggestion")
+            .text_size(12.5).text_color(t.dim).tooltip("Tab or click to use this suggestion")
             .hover(s => s.text_color(t.muted))
             .on_click((_e, cx) => this.useHint(cx))
             .child(hint)))
-          .child(div().id("composer-input").w_full().min_w(0).py(4).relative().key_context("HerdrChatReply")
+          .child(div().id("composer-input").w_full().min_w(0).py(4).relative().key_context(context)
           .on_action("herdr_chat::LineUp", (_e, cx) => this.lineKey(-1, cx))
           .on_action("herdr_chat::LineDown", (_e, cx) => this.lineKey(1, cx))
+          .on_action("herdr_chat::Accept", (_e, cx) => {
+            if (this.menu.accept(target(), cx) || this.routes.tab(target(), cx)) return;
+            if (this.hint && this.blank()) this.useHint(cx);
+          })
+          .on_action("herdr_chat::AcceptTags", (_e, cx) => this.rightKey(cx))
           // Chords keys.json gives the app (the leader's ctrl-a, alt-shift-up/down): run its binding, not the box's own.
           .when(true, el => passKeys().reduce((acc, k) => acc.on_action(passAction(k), () => passKey(k)), el))
-          .on_action("herdr_chat::Stop", (_e, cx) => { if (!this.menu.dismiss(target(), cx)) this.host.stop(cx); })
+          .on_action("herdr_chat::Stop", (_e, cx) => { if (!this.menu.dismiss(target(), cx) && !this.routes.close(target(), cx)) this.host.stop(cx); })
           .on_key_down((e, cx) => {
             // ctrl+x then ctrl+s, as in the agent's own terminal: its queued prompts go in now. Armed only while
             // something is queued, so ctrl+x keeps its usual meaning otherwise.
@@ -526,7 +700,6 @@ export class Composer {
             const paste = e.key === "v" && (e.modifiers.control || e.modifiers.platform) && !e.modifiers.alt;
             if (paste && cx.read_from_clipboard() === undefined) { cx.stop_propagation(); this.imagePasteAt = Date.now(); this.pasteImage(cx); return; }
             if (e.key === "f" && (e.modifiers.platform || e.modifiers.control && e.modifiers.shift) && !e.modifiers.alt) { cx.stop_propagation(); this.host.list.openSearch(cx); return; }
-            if (e.key === "tab" && !e.modifiers.shift && this.menu.accept(target(), cx)) { cx.stop_propagation(); return; }
             if (e.key !== "enter" || e.modifiers.shift || e.modifiers.alt) return;
             cx.stop_propagation();
             this.enter(cx);
@@ -539,7 +712,7 @@ export class Composer {
             .child(svg(`${ICONS}/stop-filled.svg`).size(20))
           : div().id("send").size(32).flex_none().flex().items_center().justify_center().rounded(16)
             .bg(ready ? t.accent : t.raised).text_color(ready ? t.accent_foreground : t.dim)
-            .when(ready, el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => this.send(cx)))
+            .when(ready, el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => this.submit(cx)))
             .child(svg(`${ICONS}/arrow-up.svg`).size(16))))
       .child(footer ?? h_flex().w_full().h(24).px(4).items_center().justify_center().text_size(11.5).text_color(t.dim)
         .child(active ? `Sends to the live ${active.label} terminal · drop or paste an image to attach it` : ""));

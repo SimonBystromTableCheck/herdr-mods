@@ -1,7 +1,9 @@
 # Installed by Herdr's pond-profiles panel (mods/pond-profiles/herdr-label.sh); reinstalled when that changes.
 # Sourced by cvm's claude wrapper. Labels this terminal in herdr-core with the Claude profile
 # and version it starts with, so Herdr can show each agent's account.
-if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v hc >/dev/null 2>&1; then
+# Not from inside a Claude Code session (CLAUDECODE is set there): an agent running `claude …` from its Bash
+# tool would relabel the terminal its own session runs in with whatever profile that command would use.
+if [[ -n "${HC_TERMINAL_ID:-}" && -z "${CLAUDECODE:-}" ]] && command -v hc >/dev/null 2>&1; then
   _hz_walk() {
     local d="$PWD"
     while :; do

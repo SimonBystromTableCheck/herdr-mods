@@ -8,6 +8,15 @@ const OWN_KEYS = [
   { keystroke: "up", action: "herdr_chat::LineUp" },
   { keystroke: "down", action: "herdr_chat::LineDown" },
   { keystroke: "escape", action: "herdr_chat::Stop" },
+  // Tab picks from an open menu or adds the suggested route tags. Bound only under HerdrChatTab, which the composer sets
+  // while there's something to add; otherwise the textarea's own Tab runs. (A key_down listener never sees Tab: the text
+  // input's binding takes it first. And an action handed on with propagate() reaches Herdr's root, which runs its name as
+  // an app command: "unknown command herdr_chat::Accept".)
+  { keystroke: "tab", action: "herdr_chat::Accept", context: "HerdrChatTab > Input" },
+  // → adds the suggested route tags, as a shell accepts its autosuggestion: bound only under HerdrChatTags (set while
+  // tags are suggested), and the handler adds them only with the caret at the end of the text; anywhere else it moves
+  // the caret as → always does. Tab stays the menus' key, so it no longer means "accept" here and in Claude Code alike.
+  { keystroke: "right", action: "herdr_chat::AcceptTags", context: "HerdrChatTags > Input" },
 ];
 
 let keymap = {}, keymapText = null, keymapChanged = false;
@@ -30,7 +39,7 @@ export function passKeys() {
 }
 
 const composerKeys = () => [...OWN_KEYS, ...passKeys().map(keystroke => ({ keystroke, action: passAction(keystroke) }))]
-  .map(key => ({ ...key, context: CONTEXT }));
+  .map(key => ({ ...key, context: key.context ?? CONTEXT }));
 
 /** Reads keys.json into the keymap, noting when its text changed since the last read. */
 async function readKeymap() {

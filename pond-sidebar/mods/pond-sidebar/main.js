@@ -18,6 +18,31 @@ import { contextText, healthBars, healthFill } from "./context-bar.js";
 // Pond: agents drawn as the Pond figures (ducks, slimes, per space), from pond-agents' figure code and pond-agents.json.
 import { figureFor, load as loadFigures } from "./figures-lib/figures.js";
 import { duckWidth, duck } from "./figures-lib/duck.js";
+/** Tooltip text wrapped to about `n` characters a line (a tooltip can't be given a width). */
+function wrapTip(s, n = 64) {
+  return String(s ?? "").split("\n").map(line => {
+    if (line.length <= n) return line;
+    const out = [];
+    let cur = "";
+    for (const w of line.split(" ")) {
+      if (cur && (cur + " " + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
+    }
+    if (cur) out.push(cur);
+    return out.join("\n");
+  }).join("\n");
+}
+
+/**
+ * An agent's reported step, short enough for its row: each path cut to its file name ("Reading /tmp/x/shot.png" →
+ * "Reading shot.png") and each URL to its site, runs of spaces to one. The row's tooltip keeps the full step.
+ */
+function shortStep(s) {
+  return String(s ?? "")
+    .replace(/\bhttps?:\/\/(?:www\.)?([^\/\s?#]+)\S*/g, "$1")
+    .replace(/(?:~|\.{1,2})?(?:\/[^\s/'"`]+){2,}\/?|[A-Za-z]:\\(?:[^\s\\'"`]+\\)+[^\s\\'"`]*/g, m => m.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || m)
+    .replace(/\s+/g, " ").trim();
+}
+
 const FIG_H = 18, FIG_W = duckWidth(FIG_H), SUB_FIG_H = 14;
 // A space being dragged up or down its machine's list; one at a time across copies.
 const spaceDrag = dragger("y");
@@ -1245,7 +1270,7 @@ export default class Agents extends View {
       const workingSince = a.status === "working" ? tab?.working_since ?? term?.status_ms ?? (this.since(a) || null) : null;
       const step = clean(term?.report?.msg ?? term?.status?.msg ?? "");
       const busy = a.status === "working" && (workingSince || step)
-        ? [workingSince ? clock(now - workingSince) : "", step].filter(Boolean).join(" \u00b7 ") : "";
+        ? [workingSince ? clock(now - workingSince) : "", shortStep(step)].filter(Boolean).join(" \u00b7 ") : "";
       const barWidth = pic ? 14 : 36;
       const bar = used == null ? null : contextBar(t, used, barWidth).tooltip(`Context: ${contextText(used)}`);
       const machineOf = x => x.includes("/") ? x.split("/")[0] : "";
@@ -1318,7 +1343,8 @@ export default class Agents extends View {
             })).child(pic)))
           // Working: the clock and step follow the name on its own line (dim, cut first), never a line of their own.
           .child(div().when(!busy, el => el.flex_1()).flex_shrink(0).max_w(busy ? 150 : 1000).min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-          .when(Boolean(busy), el => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(busy)))
+          .when(Boolean(busy), el => el.child(div().id(`busy-${a.address}`).flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+            .when(Boolean(step) && shortStep(step) !== step, e => e.tooltip(wrapTip(step))).child(busy)))
           .when(Boolean(badge), el => el.child(badge))
           .when(subs.length > 0, el => el.child(fold(a, subs)))
           .child(this.hovered === a.address ? pin : hops || finished || asks ? div().size(14).flex_none() : this.status(t, a)))

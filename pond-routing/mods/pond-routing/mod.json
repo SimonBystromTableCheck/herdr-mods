@@ -1,0 +1,25 @@
+{
+  "place": "none",
+  "title": "Routing",
+  "version": "1.1.0",
+  "source": {
+    "repo": "https://github.com/SimonBystromTableCheck/herdr-mods",
+    "item": "pond-routing",
+    "mod": "pond-routing"
+  },
+  "overlay": {
+    "kind": "dialog",
+    "width": 0.7,
+    "height": 0.8
+  },
+  "palette": [
+    {
+      "title": "Routing telemetry",
+      "command": "mod.open",
+      "args": {
+        "name": "pond-routing"
+      },
+      "words": "agent router routes tags telemetry hits"
+    }
+  ]
+}

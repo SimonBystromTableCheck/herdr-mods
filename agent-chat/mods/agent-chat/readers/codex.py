@@ -18,7 +18,8 @@ def codex_call(tool, src, whole):
         return {"k": "edit", "d": ", ".join(files), "n": max(1, len(files))}
     if tool == "view_image":
         m = re.search(r'"?path"?\s*:\s*' + Q, src)
-        return {"k": "image", "d": leaf(unquote(m.group(1))) if m else ""}
+        p = unquote(m.group(1)) if m else ""
+        return {"k": "image", "d": leaf(p) if p else "", "p": p}
     if tool == "web__run":
         m = re.search(r'"?q(?:uery)?"?\s*:\s*' + Q, src)
         return {"k": "web", "d": short(unquote(m.group(1)), 160) if m else ""}

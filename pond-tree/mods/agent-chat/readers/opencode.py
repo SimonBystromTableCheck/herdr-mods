@@ -19,7 +19,8 @@ def opencode_call(name, inp):
     path = inp.get("path") or inp.get("filePath") or inp.get("file_path")
     if name in ("shell", "bash"): return {"k": "shell", "d": short(inp.get("command"), 400)}
     if name == "read":
-        return {"k": "image" if re.search(r"\.(png|jpe?g|gif|webp)$", str(path or ""), re.I) else "read", "d": leaf(path)}
+        if re.search(r"\.(png|jpe?g|gif|webp)$", str(path or ""), re.I): return {"k": "image", "d": leaf(path), "p": str(path)}
+        return {"k": "read", "d": leaf(path)}
     if name in ("edit", "write", "patch", "multiedit"): return {"k": "edit", "d": leaf(path), "n": 1}
     if name in ("grep", "glob", "list", "ls", "find"): return {"k": "search", "d": short(inp.get("pattern") or path, 200)}
     if name in ("webfetch", "websearch"): return {"k": "web", "d": short(inp.get("url") or inp.get("query"), 200)}

@@ -25,7 +25,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/agent-chat". What
    (and `"lone": true` so a single pane gets it too). The ids must be exactly these: the mod switches
    with `layout.select {stack: "chat-view", child}`. On `pond-tree` (this repo) it already is.
 
-**Version:** 1.2.2 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.3.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** tell your Herdr agent "update my herdr mods". It follows `UPDATE.md` from this repo, which
 checks `versions.json` and offers every newer version of the mods and layouts you have from here, with
@@ -101,6 +101,35 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
 - **Keys in the box:** chords keys.json gives the app (every bound `ctrl-<letter>` in `global` or a
   `layout:` section, plus `alt-shift-up/down`) run their binding instead of editing text.
 
+## Routing (optional): routed briefs, subagents and their setup
+
+Type `#research`, `#review`, `#fix`… in the composer (or let it suggest tags from your words, → to accept) and the
+message goes out as a **routed brief**: your text, then a `## Route` section that splits the work into stages and names
+which subagents run each one (scouts, a reviewer, a security reviewer, task, sonic) and on which model. The lead (the
+chat's agent) dispatches them; the chat shows them as one **Route card**: each stage, each subagent's state (waiting,
+running, stopping, stopped, done, failed), its model and whether Agent Router ran it, and a receipt of what they spent.
+Click a subagent's line for its brief, its last steps and what it's saying or reported; **Stop** (■) asks the lead to stop
+just that one (Claude Code's `TaskStop`). Every routed send is recorded in a local SQLite file, and the strip under the
+brief shows whether it was a hit.
+
+Everything below is optional: without any of it the chat works as before, tags still build briefs, and subagents run
+as Claude Code's own `Explore` / `general-purpose`.
+
+| Piece | What it adds | Set it up | Without it |
+| --- | --- | --- | --- |
+| `python3` (`py -3` on Windows) | route telemetry, the card's subagent details | install Python 3 (stdlib only) | sending works; no telemetry, no Route card details |
+| `route-telemetry.sqlite` | the record of every routed send | nothing: created on first use in `~/.config/herdr-app/` (`ROUTE_TELEMETRY_DB` overrides) | — |
+| `route-tags.json` | your tags: words, roles, brief line | nothing: written with 8 defaults the first time the chat opens; edit it or use the Routing window's Tags tab | — |
+| the `/route` skill | the lead loads the routing protocol (dispatch, labels, receipt) | install the [`pond-routing`](../pond-routing/) item: its `skills/route/` goes to `~/.claude/skills/route/` (`install.sh` does this) | the brief goes as plain text; the lead follows its `## Route` section on its own |
+| [Agent Router](https://github.com/alexandernicholson/agent-router) | pins each role to a model (Haiku scouts, Opus reviewer…) | in Claude Code: `/plugin marketplace add alexandernicholson/agent-router`, then `/plugin install agent-router@agent-router-tools`; set all five role models (`scout_model`, `reviewer_model`, `security_reviewer_model`, `task_model`, `sonic_model`) in the plugin's options, or with pond-profiles' setup wizard / the Routing window's Tags tab | roles run as `Explore` / `general-purpose` with a `model` hint |
+| a gateway profile | Agent Router only routes when Claude Code talks to an Anthropic-compatible endpoint (`ANTHROPIC_BASE_URL`) | a [`pond-profiles`](../pond-profiles/) (cvm) profile whose env sets `ANTHROPIC_BASE_URL` | the composer says "Agent Router is off" and uses the fallback types |
+| [`pond-routing`](../pond-routing/) | the Routing window: hits and misses over time, every route, the Tags editor, a Claude coach | install the item, or click **set up routing…** in the Route popover (shown while the skill or the window is missing) or the strip under a routed brief: both open a confirm that starts Claude to install it | no window; `pond-chrome` hides its Routing button |
+
+Clicking the strip under a routed brief opens the Routing window (or the setup offer without it). Skills are looked
+up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
+
+`python3 -I mods/agent-chat/model/route_telemetry.py report` prints the last routes in a terminal (`show <id>`, `--json`).
+
 ## Built from
 
 - `main.js` (the chat, or a pane header when `props().pane` is set, or a diagram viewer dialog),
@@ -110,6 +139,10 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
   `claude-code`, `codex`, `pi`, `opencode`, with its image style, box, skills, modes and switch keys),
   `readers/*.py` in `manifest.json` order, `duck.js` (Pond's duck in native divs), `backdrop/`,
   `icons/*.svg`, helper scripts `input-box.py`, `prepare-image.sh/.ps1`, `copy-image.sh/.ps1`, `send.ps1`.
+- Routing: `model/route.js` (tags, detect, plan, the brief), `components/route-bar.js` (suggested tags, the plan),
+  `model/route-telemetry.js` + `model/route_telemetry.py` (SQLite record and verdicts), `model/runs.js` +
+  `model/subagents.py` (the Route card's subagents, read from Claude Code's `<session>/subagents/`), `ui/agents-card.js`,
+  `gateway.js` (a gateway profile's model catalog), `routing-setup.js` (what's installed; the setup offer).
 - Vendored: `vendor/pele` (mermaid diagram layout, MIT, kepano) and `backdrop/vendor/ascii-sharks`
   (MIT, drewdi). The mod's own `LICENSE` is azaeldrm's MIT licence.
 - `herdr`: `agents`, `terminals`, `panes`, `spaces`, `focused`, `layout`, `theme`, `shared`, `setShared`,
@@ -170,6 +203,14 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
 - A Codex, Pi or OpenCode tab also shows its conversation.
 
 ## Changes
+
+### 1.3.0 (2026-12-03)
+
+- **Routed briefs** (`#tags` in the composer): a brief that hands stages to cheaper subagents, a live Route card (each subagent's state, model and Agent Router, Stop per subagent, its brief and last steps), a receipt, and a strip under the brief with the route's verdict, recorded in a local `route-telemetry.sqlite`. All optional; see "Routing (optional)".
+- **Set up routing:** while the `/route` skill or the Routing window is missing, the Route popover offers to install the [pond-routing](../pond-routing/) item (a confirm, then a Claude tab installs it). The strip under a routed brief opens the Routing window, or the same offer.
+- Per-kind "needs your input" cards (permission, question, error) with Retry; API errors and Claude Code's retries show in the chat and on the Route card.
+- From Anthony Chapé's herdr-pond (58b12f5, 33e3c20): plan strip, prompts and context actions, files per turn in a diff viewer, todo parsing, web chips, folded "Said" steps, image thumbnails, ctrl-shift-up/down.
+- The gateway model catalog is now `gateway.js`, for any gateway.
 
 ### 1.2.2 (2026-11-27)
 

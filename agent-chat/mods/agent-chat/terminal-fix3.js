@@ -1,4 +1,4 @@
-import { hc, exec, appHome, focused, agents, terminals, panes, spaces } from "herdr";
+import { hc, exec, appHome, focused, agents, terminals, panes, spaces, shared } from "herdr";
 import { onWindows, modFile, base64Utf8 } from "./platform.js";
 import { harnessFor } from "./harnesses/index.js";
 
@@ -69,7 +69,10 @@ function agentTarget(a, terms) {
   const term = terms.find(x => x.address === a.address), harness = usableHarness(a.app);
   return {
     address: a.address, pane: a.pane, app: a.app, harness, label: harness?.label, program: a.program, space_name: a.space_name,
-    status: a.status, title: a.title, remote: a.address.includes("/"),
+    // Claude Code says "working" while a background shell (a server) runs after its turn; the sidebar spots that.
+    status: a.status === "working" && (shared("agents.bgOnly") ?? {})[a.address] ? "idle" : a.status,
+    bgShells: a.status === "working" ? (shared("agents.bgOnly") ?? {})[a.address] ?? 0 : 0,
+    title: a.title, remote: a.address.includes("/"),
     machine: a.address.includes("/") ? a.address.split("/")[0] : null,
     pid: term?.pid ?? 0, created: term?.created_ms ?? 0, cwd: term?.cwd ?? "",
     activity: term?.report?.msg ?? term?.status?.msg ?? "",

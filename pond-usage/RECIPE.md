@@ -21,7 +21,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/pond-usage". What
    The mod sets the height itself. On `pond-tree` (this repo) the block is already there.
 4. Tell the person to pin an account: the pin icon in the Claude panel's Usage section.
 
-**Version:** 1.0.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.0.1 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** no update pill of its own. Tell your Herdr agent "update my herdr mods" (or "update pond mods"). It follows `UPDATE.md`, installed in the mod folder, which checks this repo's `versions.json` and offers every newer version of the mods and layouts you have from here, with a backup of each. By hand: replace `mods/pond-usage/` with this folder's copy (asking an agent to *install* it again adds a second copy instead). Your pins (`pond-usage.json`) live outside the mod folder and are kept; edits you made inside the mod folder are not.
 
@@ -108,6 +108,10 @@ rounded (7), 8px/6px padding, and lights up `hover` under the pointer.
 - Folding the sidebar to the rail shows each card as a letter, a percentage and a short bar.
 
 ## Changes
+
+### 1.0.1 (2026-12-03)
+
+- No named gateway in the code (comment and class name).
 
 ### 1.0.0 (2026-11-26)
 

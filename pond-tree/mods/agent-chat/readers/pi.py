@@ -3,7 +3,8 @@ def pi_call(name, inp):
     if name == "bash": return {"k": "shell", "d": short(inp.get("command"), 400)}
     if name == "read":
         p = str(inp.get("path", ""))
-        return {"k": "image" if re.search(r"\.(png|jpe?g|gif|webp)$", p, re.I) else "read", "d": leaf(p)}
+        if re.search(r"\.(png|jpe?g|gif|webp)$", p, re.I): return {"k": "image", "d": leaf(p), "p": p}
+        return {"k": "read", "d": leaf(p)}
     if name in ("edit", "write"): return {"k": "edit", "d": leaf(inp.get("path")), "n": 1}
     if name in ("grep", "find", "ls"): return {"k": "search", "d": short(inp.get("pattern") or inp.get("path"), 200)}
     return {"k": "other", "d": name}

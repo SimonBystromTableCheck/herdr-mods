@@ -159,6 +159,7 @@ export default class Claude extends View {
         }
         if (r.cvm.installed && !r.hook && !this.hookTried) { this.hookTried = true; await ctl(["install-hook"]); }
         setShared(`${MOD}.account`, r.active);
+        if (this.picking && !this.picking.startsWith("effort:")) this.loadModels(cx); // the account changed under an open list
       } else this.err = r.error;
       cx.notify();
     });
@@ -389,22 +390,27 @@ export default class Claude extends View {
     });
   }
 
-  gatewayProfile() {
+  // The role pickers list the selected account's models: its gateway's catalog, or claude.ai's.
+  modelProfile() {
     const st = this.st;
-    const active = st?.profiles.find(p => p.name === st.active);
-    return active?.gateway ? active : st?.profiles.find(p => p.gateway && p.hasKey) ?? null;
+    return st?.profiles.find(p => p.name === st.active) ?? null;
+  }
+
+  loadModels(cx) {
+    const p = this.modelProfile();
+    if (!p || this.models?.profile === p.name || this.modelsFor === p.name) return;
+    this.modelsFor = p.name;
+    cx.spawn(async cx => {
+      const r = await ctl(["catalog", p.name]);
+      if (this.modelsFor === p.name) this.modelsFor = null;
+      this.models = r.ok ? { profile: p.name, source: r.source, list: r.models } : { profile: p.name, error: r.error };
+      cx.notify();
+    });
   }
 
   pickModel(role, cx) {
     if (this.picking === role) { this.picking = null; cx.notify(); return; }
-    this.picking = role; cx.notify();
-    const gw = this.gatewayProfile();
-    if (this.models || !gw) return;
-    cx.spawn(async cx => {
-      const r = await ctl(["models", gw.name]);
-      this.models = r.ok ? r.models : { error: r.error };
-      cx.notify();
-    });
+    this.picking = role; this.loadModels(cx); cx.notify();
   }
 
   setOption(plugin, key, value, cx) {
@@ -828,7 +834,7 @@ export default class Claude extends View {
       body.push(row("cache_ttl", "Cache TTL"));
     }
     body.push(...Object.keys(this.errors).filter(k => k.startsWith("opt-")).flatMap(k => this.errorOf(k, t)));
-    return this.card(5, "Agent router", "Model and effort per subagent role, from the gateway's catalog.", t, body);
+    return this.card(5, "Agent router", "Model and effort per subagent role, from the selected account's models.", t, body);
   }
 
   effortList(role, current, efforts, t) {
@@ -840,17 +846,25 @@ export default class Claude extends View {
   }
 
   modelList(role, current, t) {
-    const gw = this.gatewayProfile();
-    if (!gw) return this.note("No gateway account with a key: models come from the gateway.", t, t.ansi3);
-    if (!this.models) return this.note(`Loading ${gw.label} models…`, t);
-    if (this.models.error) return this.note(this.models.error, t, t.ansi1);
-    const items = role === "teammate" ? [{ id: "", name: "Each role's own model" }, ...this.models] : this.models;
-    return v_flex().id(`models-${role}`).ml(92).max_h(220).overflow_y_scrollbar().p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover)
+    const p = this.modelProfile();
+    if (!p) return this.note("No account selected.", t, t.ansi3);
+    const ms = this.models?.profile === p.name ? this.models : null;
+    if (!ms) return this.note(`Loading ${p.label} models…`, t);
+    if (ms.error) return this.note(ms.error, t, t.ansi1);
+    const items = role === "teammate" ? [{ id: "", name: "Each role's own model" }, ...ms.list] : ms.list;
+    const from = ms.source === "gateway" ? "gateway" : ms.source === "claude.ai" ? "claude.ai" : "built-in list";
+    const missing = current && !ms.list.some(m => m.id === current);
+    // The list scrolls on its own; the wrapper then stops the wheel so the panel behind stays put (as Settings' font list).
+    return v_flex().id(`models-wrap-${role}`).ml(92).flex_none().on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id(`models-${role}`).flex_none().h(Math.min(240, 30 + (missing ? 20 : 0) + items.length * 27)).overflow_y_scrollbar().p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover)
+      .child(div().px(8).py(3).text_size(10.5).text_color(t.dim).child(`${p.label} · ${from}`))
+      .when(Boolean(missing), el => el.child(div().px(8).pb(3).whitespace_normal().text_size(10.5).text_color(t.ansi3)
+        .child(`${current} isn't one of ${p.label}'s models.`)))
       .children(items.map(m => h_flex().id(`m-${role}-${m.id || "none"}`).h(26).px(8).gap(8).flex_none().items_center().rounded(5).cursor_pointer()
         .bg(m.id === (current ?? "") ? t.selected : t.popover).hover(s => s.bg(t.hover))
         .on_click((e, cx) => { cx.stop_propagation(); this.setOption("agent-router", `${role}_model`, m.id, cx); })
         .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
-        .child(div().flex_none().font_family("JetBrains Mono").text_size(10.5).text_color(t.dim).child(m.id))));
+        .child(div().flex_none().font_family("JetBrains Mono").text_size(10.5).text_color(t.dim).child(m.id)))));
   }
 
   render(cx) {

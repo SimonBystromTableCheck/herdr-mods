@@ -63,6 +63,15 @@ For each chosen mod (folder `mods/<installed>`, published `<path>`):
    replacing a key the person uses.
 5. `herdr-app check mods/<installed>`. On failure: put the backup back, tell the
    person, continue with the rest.
+6. **Skills:** if the item's `skills` in versions.json lists any (`{name: path}`),
+   they are Claude Code skills that go with this mod (pond-routing ships `route`).
+   For each, the folder is `$CLAUDE_CONFIG_DIR/skills/<name>`, else
+   `~/.claude/skills/<name>`. If it exists and differs from `<tmp>/<path>/`, back
+   it up to `backups/skills/<name>-<time>/` in the Herdr home, then
+   `rsync -a --delete <tmp>/<path>/ <that folder>/`. A skill folder there that
+   didn't come from this repo (its `SKILL.md` doesn't match any published version
+   of it): ask before replacing. Running Claude sessions pick up the new skill
+   when they start again.
 
 Layouts: the same, with `layouts/<installed>.json` (back up to
 `backups/layouts/`). Update the mods the layout lists in the same run (ask for
@@ -74,7 +83,8 @@ the person doesn't have (the new version added it). Herdr's own mods (the keys
 of `installed.json`) need nothing. For each other one, list it in step 3 as
 "new: <name> <version>" with its item's `## Changes`, and install it when they
 say yes: copy `<tmp>/<path>/` to `mods/<name>/` as is (its `source` stamp keeps
-it updatable), merge the item's `keys` if any as in step 4, and
+it updatable), merge the item's `keys` if any as in step 4, install its item's
+`skills` as in step 6, and
 `herdr-app check mods/<name>`. Never overwrite: if `mods/<name>/` exists without
 this repo's `source`, it's the person's own mod with that name: tell them and
 skip it. Do this before replacing the layout file, so the layout never shows a
@@ -87,6 +97,6 @@ Never touch the person's data outside these folders: `pond-agents.json`,
 ## 5. Finish
 
 Run `herdr-app status` and fix or report any errors. Tell the person what was
-updated (old → new), where the backups are, any keys merged, and anything the
+updated (old → new), where the backups are, any keys merged, any skills installed, and anything the
 Changes entries say to do by hand (for the `pond` layout: reapply the gitview
 patch after a gitview update). Delete `<tmp>`.

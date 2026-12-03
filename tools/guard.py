@@ -24,30 +24,41 @@ def items(repo):
         w = line.split()
         if not w or w[0].startswith("#"):
             continue
-        yield w[0], [x for x in w[2:] if x != "keys" and not x.startswith("layout:")], [x[7:] for x in w[2:] if x.startswith("layout:")]
+        yield (w[0], [x for x in w[2:] if x != "keys" and not x.startswith(("layout:", "skill:"))],
+               [x[7:] for x in w[2:] if x.startswith("layout:")], [x[6:] for x in w[2:] if x.startswith("skill:")])
 
 
 def pairs(repo, home):
     """{repo-relative path: live path} for every file the sync writes (and would write)."""
     out = {}
-    for item, mods, layouts in items(repo):
-        for m in mods:
-            for base, live_base in ((os.path.join(repo, item, "mods", m), os.path.join(home, "mods", m)),):
+    skills_home = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "skills")
+    for item, mods, layouts, skills in items(repo):
+        folders = [(os.path.join(repo, item, "mods", m), os.path.join(home, "mods", m), os.path.join(item, "mods", m)) for m in mods]
+        folders += [(os.path.join(repo, item, "skills", s), os.path.join(skills_home, s), os.path.join(item, "skills", s)) for s in skills]
+        for repo_base, live_base, rel_base in folders:
+            for base in (repo_base,):
                 for root in {base, live_base}:
                     if not os.path.isdir(root):
                         continue
                     for d, _, files in os.walk(root):
                         for f in files:
                             rel = os.path.relpath(os.path.join(d, f), root)
-                            if f in GENERATED or f in ("gpui-kit.d.ts", "jsconfig.json", ".DS_Store") or f.endswith(".error") \
-                                    or "node_modules" in rel.split(os.sep) or "__pycache__" in rel.split(os.sep) or f.startswith(".handoff-"):
+                            if skipped(f, rel):
                                 continue
-                            out[os.path.join(item, "mods", m, rel)] = os.path.join(live_base, rel)
+                            out[os.path.join(rel_base, rel)] = os.path.join(live_base, rel)
         for n in layouts:
             out[os.path.join(item, "layouts", f"{n}.json")] = os.path.join(home, "layouts", f"{n}.json")
     for f in ("keys.json", "settings.json", "programs.json"):
         out[os.path.join("machine", f)] = os.path.join(home, f)
     return out
+
+
+def skipped(f, rel):
+    """Files sync.sh's EXCLUDES leave out: generated ones and a mod's own data (databases, logs, secrets)."""
+    parts = rel.split(os.sep)
+    return (f in GENERATED or f in ("gpui-kit.d.ts", "jsconfig.json", ".DS_Store", ".cache.json", ".env") or f.endswith((".error", ".pyc", ".env"))
+            or f.endswith((".sqlite", ".db", ".jsonl", ".log", ".bak")) or ".sqlite-" in f or ".bak-" in f
+            or "node_modules" in parts or "__pycache__" in parts or f.startswith(".handoff-"))
 
 
 def digest(path):

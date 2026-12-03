@@ -1,8 +1,22 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, checking } from "herdr";
+import { exec, checking, shared, window as appWindow } from "herdr";
 import { icon } from "../ui/primitives.js";
 import { onWindows } from "../platform.js";
+
+/** Tooltip text wrapped to about `n` characters a line (a tooltip can't be given a width). */
+function wrapTip(s, n = 64) {
+  return String(s ?? "").split("\n").map(line => {
+    if (line.length <= n) return line;
+    const out = [];
+    let cur = "";
+    for (const w of line.split(" ")) {
+      if (cur && (cur + " " + w).length > n) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
+    }
+    if (cur) out.push(cur);
+    return out.join("\n");
+  }).join("\n");
+}
 
 /**
  * Buttons for the usual git chores, beside the status line over the reply box: Commit, Commit & push, Push, Open PR,
@@ -14,7 +28,7 @@ import { onWindows } from "../platform.js";
  * GitHub) at most once a minute per branch, only for a pushed branch that isn't the default one.
  */
 
-const STATUS_EVERY = 4000, PR_EVERY = 60000;
+const STATUS_EVERY = 4000, PR_EVERY = 60000, BEHIND_EVERY = 15 * 60000;
 
 const hex2 = n => (n < 16 ? "0" : "") + n.toString(16);
 const alpha = (color, a) => (typeof color === "string" && /^#[0-9a-fA-F]{6}/.test(color)
@@ -37,12 +51,13 @@ export class GitActions {
     this.prs = new Map();    // "cwd\0branch" -> { at, pr: { number, url, state } | null }
     this.bases = new Map();  // cwd -> default branch name
     this.repos = new Map();  // cwd -> "owner/repo" on GitHub, or ""
+    this.behind = new Map(); // "cwd\0branch" -> { at, n, conflicts }: commits behind origin/<base>, and whether merging conflicts
     this.at = 0; this.busy = false; this.wasWorking = false;
   }
 
   /** Called from the view's 100 ms tick: re-reads the repo every few seconds, and as soon as a turn ends. */
   tick(t, cx) {
-    if (checking() || !t?.cwd || this.busy) return;
+    if (checking() || !t?.cwd || this.busy || appWindow()?.visible === false) return;
     const working = t.status === "working";
     const ended = this.wasWorking && !working;
     this.wasWorking = working;
@@ -85,6 +100,20 @@ export class GitActions {
       this.bases.set(cwd, b?.code === 0 ? b.stdout.trim().replace(/^origin\//, "") : "");
     }
     s.base = this.bases.get(cwd);
+    // Behind the main branch: fetched (reaches the remote) at most every BEHIND_EVERY per branch.
+    if (s.base && s.branch !== s.base && shared("workflow.rebase-check") !== false) {
+      const bk = `${on ?? ""}\0${cwd}\0${s.branch}`, bknown = this.behind.get(bk);
+      if (!bknown || Date.now() - bknown.at > BEHIND_EVERY) {
+        const git = (args, timeout = 15000) => exec("git", args, { cwd, on, timeout }).catch(() => ({ code: 1, stdout: "" }));
+        await git(["fetch", "--quiet", "origin", s.base], 30000);
+        const c = await git(["rev-list", "--count", `HEAD..origin/${s.base}`]);
+        const n = c.code === 0 ? Number(c.stdout.trim()) || 0 : 0;
+        const conflicts = n > 0 && (await git(["merge-tree", "--write-tree", "--quiet", "HEAD", `origin/${s.base}`])).code === 1;
+        this.behind.set(bk, { at: Date.now(), n, conflicts });
+      }
+      const b = this.behind.get(bk);
+      s.behindBase = b?.n ?? 0; s.conflicts = Boolean(b?.conflicts);
+    }
     if (s.upstream && !this.onBase(s)) {
       const key = `${on ?? ""}\0${cwd}\0${s.branch}`, known = this.prs.get(key);
       if (fresh || !known || Date.now() - known.at > PR_EVERY) {
@@ -132,18 +161,25 @@ export class GitActions {
     } else if (!onBase && s.upstream && !s.pr) {
       b.push(["pr", "Open PR", "git-pull-request", t.ansi4, `Open a pull request for ${s.branch}`]);
     }
+    if (s.behindBase > 0) {
+      const text = `The branch ${s.branch} is ${s.behindBase} commit${s.behindBase === 1 ? "" : "s"} behind origin/${s.base}${s.conflicts ? " and merging it conflicts" : ""}.`
+        + ` Rebase it onto origin/${s.base} (fetch first). Resolve any conflicts carefully, keeping both sides' intent, run the relevant tests,`
+        + ` and tell me what conflicted and how you resolved it. Don't force-push until I say so.`;
+      b.push(["rebase", s.conflicts ? `Rebase · conflicts` : `Rebase ↓${s.behindBase}`, "git-merge", s.conflicts ? t.ansi1 : t.ansi3,
+        `${s.behindBase} commit${s.behindBase === 1 ? "" : "s"} behind origin/${s.base}${s.conflicts ? ", and merging it conflicts" : ""}`, text]);
+    }
     const prChip = s.pr ? this.prLink(t, s.pr) : null;
     if (!b.length && !prChip) return null;
     return h_flex().flex_none().gap(6).items_center()
-      .children(b.map(([id, label, glyph, col, tip]) => this.button(t, id, label, glyph, col || t.muted, tip)))
+      .children(b.map(([id, label, glyph, col, tip, text]) => this.button(t, id, label, glyph, col || t.muted, tip, text)))
       .when(Boolean(prChip), el => el.child(prChip));
   }
 
-  button(t, id, label, glyph, col, tip) {
+  button(t, id, label, glyph, col, tip, text = PROMPTS[id]) {
     return h_flex().id(`git-act-${id}`).h(24).px(9).gap(5).flex_none().items_center().rounded(7).cursor_pointer()
       .bg(alpha(col, 0.1)).border_1().border_color(alpha(col, 0.35)).hover(s => s.bg(alpha(col, 0.22)))
-      .tooltip(`${tip}\nAsks the agent: "${PROMPTS[id]}"`)
-      .on_click((_e, cx) => { cx.stop_propagation(); this.host.composer.sendPreset(PROMPTS[id], cx); })
+      .tooltip(wrapTip(`${tip}\nAsks the agent: "${text}"`))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.host.composer.sendPreset(text, cx); })
       .child(icon(glyph, 12, col))
       .child(div().text_size(12).font_semibold().text_color(col).child(label));
   }
@@ -153,7 +189,7 @@ export class GitActions {
     const col = pr.state === "MERGED" ? t.ansi5 : pr.state === "CLOSED" ? t.ansi1 : t.ansi4;
     const state = pr.state === "MERGED" ? " merged" : pr.state === "CLOSED" ? " closed" : "";
     return h_flex().id("git-act-pr-link").h(24).px(9).gap(5).flex_none().items_center().rounded(7).cursor_pointer()
-      .hover(s => s.bg(t.hover)).tooltip(`${pr.url}\nOpen in the browser`)
+      .hover(s => s.bg(t.hover)).tooltip(wrapTip(`${pr.url}\nOpen in the browser`))
       .on_click((_e, cx) => {
         cx.stop_propagation();
         if (onWindows()) { exec("cmd", ["/c", "start", "", pr.url]).catch(() => {}); return; }

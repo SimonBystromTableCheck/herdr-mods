@@ -21,14 +21,27 @@ const newer = (a, b) => { // a > b, semver-ish (as update.js)
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
   return false;
 };
-const raw = path => `https://raw.githubusercontent.com/${REPO.replace("https://github.com/", "")}/main/${path}`;
+const SLUG = REPO.replace("https://github.com/", "");
+const OWN = "pond-settings.versions"; // this panel's own check, pinned to a commit: {repo, at, sha, mods, layouts}
+const raw = (path, ref = "main") => `https://raw.githubusercontent.com/${SLUG}/${ref}/${path}`;
+// raw.githubusercontent.com caches a branch's files for up to 5 minutes (query strings don't get past
+// it), so a check right after a push saw the old versions. A commit's files never change, so ask which
+// commit main is on and read that one. The API allows 60 unauthenticated calls an hour: on a refusal,
+// fall back to main (maybe a few minutes old).
+async function mainSha() {
+  try {
+    const r = await fetch(`https://api.github.com/repos/${SLUG}/commits/main`, { headers: { Accept: "application/vnd.github.sha" } });
+    const sha = r.ok ? (await r.text()).trim() : "";
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  } catch { return null; }
+}
 
 export default class PondSettings extends View {
   init(_props, cx) {
     this.mods = []; this.layouts = []; this.herdr = new Set();
     this.checking = false; this.error = null;
     this.scan(cx);
-    const c = shared(KEY);
+    const c = this.published();
     if (!checking() && (c?.repo !== REPO || !c.layouts || !shared(CATALOG) || Date.now() - (c.at ?? 0) > FRESH)) this.check(cx);
   }
 
@@ -65,11 +78,16 @@ export default class PondSettings extends View {
     this.checking = true; this.error = null; cx.notify();
     cx.spawn(async cx => {
       try {
-        const r = await fetch(raw("versions.json"));
+        const sha = await mainSha();
+        const r = await fetch(raw("versions.json", sha ?? "main"));
         if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
         const index = await r.json();
         const versions = o => Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, v.version]));
-        setShared(KEY, { repo: REPO, at: Date.now(), mods: versions(index.mods), layouts: versions(index.layouts) });
+        const result = { repo: REPO, at: Date.now(), mods: versions(index.mods), layouts: versions(index.layouts) };
+        // The pills' cache gets it too, but they refetch main (cached) every 30 s and may put an older
+        // copy back, so this panel reads its own.
+        setShared(KEY, result);
+        setShared(OWN, { ...result, sha });
         // Its own key, so the pills' cache keeps its shape: what each layout needs, for Available layouts.
         setShared(CATALOG, { at: Date.now(), layouts: Object.fromEntries(Object.entries(index.layouts ?? {})
           .map(([k, v]) => [k, { version: v.version, item: v.item, mods: v.mods ?? [] }])) });
@@ -82,17 +100,19 @@ export default class PondSettings extends View {
   // One row's state. kind: "repo" (installed from herdr-mods), "unlinked" (a published name, installed
   // without a source: UPDATE.md leaves those alone), "clone" (a person's own copy), "local".
   status(item, isLayout) {
-    const c = shared(KEY), pub = c?.repo === REPO ? c[isLayout ? "layouts" : "mods"] ?? {} : {};
+    const c = this.published(), pub = c?.repo === REPO ? c[isLayout ? "layouts" : "mods"] ?? {} : {};
     const published = item.source?.repo === REPO ? item.source[isLayout ? "layout" : "mod"] : null;
     if (published) {
       const latest = pub[published] ?? null, have = item.version ?? "0.0.0";
       const ownClone = item.cloned && pub[item.cloned] !== undefined;
       if (ownClone) return { kind: "clone", latest };
-      return { kind: "repo", published, latest, outdated: Boolean(latest && newer(latest, have)) };
+      return { kind: "repo", published, latest, outdated: Boolean(latest && newer(latest, have)), ahead: Boolean(latest && newer(have, latest)) };
     }
-    if (pub[item.name] !== undefined) return { kind: "unlinked", latest: pub[item.name] };
+    if (pub[item.name] !== undefined) return { kind: "unlinked", latest: pub[item.name], ahead: newer(item.version ?? "0.0.0", pub[item.name]) };
     return { kind: "local", latest: null };
   }
+
+  published() { const o = shared(OWN); return o?.repo === REPO ? o : shared(KEY); }
 
   // Asks, then starts Claude in the Herdr home to update these (as the update pills do, for several).
   update(list) {
@@ -160,13 +180,21 @@ export default class PondSettings extends View {
       .child(text);
   }
 
+  // Installed is newer than what's on GitHub: changes not published yet (the author's copy).
+  aheadTag(item, t) {
+    return div().id(`hint-${item.name}`).text_size(11.5).text_color(t.working)
+      .tooltip("Your copy is newer than what's on GitHub: not published yet.").child("Ahead · unpublished");
+  }
+
   row(item, isLayout, t) {
     const st = item.st;
     const tag = text => div().flex_none().px(5).h(16).flex().items_center().rounded(3).text_size(10).bg(t.raised).text_color(t.dim).child(text);
     const right = st.kind === "repo"
       ? (st.outdated ? this.button(`update-${item.name}`, `Update to ${st.latest}`, true, () => this.update([{ ...item, isLayout }]), t)
+        : st.ahead ? this.aheadTag(item, t)
         : st.latest ? h_flex().gap(5).items_center().text_size(11.5).text_color(t.dim).child(svg(`${ICONS}/check.svg`).size(12)).child("Up to date")
         : div().text_size(11.5).text_color(t.dim).child(this.checking ? "Checking…" : "Not published"))
+      : st.kind === "unlinked" && st.ahead ? this.aheadTag(item, t)
       : st.kind === "unlinked" ? div().id(`hint-${item.name}`).text_size(11.5).text_color(t.dim).tooltip("Installed without a source, so updates leave it alone. Reinstall it from herdr-mods to link it.").child("Not linked")
       : st.kind === "clone" ? div().id(`hint-${item.name}`).text_size(11.5).text_color(t.dim).tooltip(`Your own copy of ${item.cloned}: never updated.`).child("Your copy")
       : div().text_size(11.5).text_color(t.dim).child("Local");
@@ -195,9 +223,9 @@ export default class PondSettings extends View {
     const layouts = tag(this.layouts, true), mods = tag(this.mods, false);
     const repo = [...layouts.filter(x => x.st.kind === "repo").map(x => ({ ...x, isLayout: true })), ...mods.filter(x => x.st.kind === "repo")];
     const outdated = repo.filter(x => x.st.outdated);
-    const at = shared(KEY)?.at;
+    const at = this.published()?.at, sha = shared(OWN)?.sha;
     const checked = this.error ? `Couldn't check: ${this.error}` : this.checking ? "Checking GitHub…"
-      : at ? `Checked ${Math.max(0, Math.round((Date.now() - at) / 60000))} min ago` : "Not checked yet";
+      : at ? `Checked ${Math.max(0, Math.round((Date.now() - at) / 60000))} min ago${sha ? ` (${sha.slice(0, 7)})` : ""}` : "Not checked yet";
     return v_flex().size_full().bg(t.popover ?? t.background).text_color(t.foreground)
       .child(h_flex().px(16).pt(14).pb(10).gap(10).items_center().border_b_1().border_color(t.border)
         .child(v_flex().flex_1().min_w(0)

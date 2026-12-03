@@ -7,15 +7,17 @@ const DRAFTS_KEPT = 50;
 export function savedDraft(key) {
   const v = (shared(DRAFTS_KEY) ?? {})[key];
   if (typeof v === "string") return v ? { text: v, attachments: [] } : null;
-  return v && (v.text || v.attachments?.length) ? { text: v.text ?? "", attachments: v.attachments ?? [] } : null;
+  return v && (v.text || v.attachments?.length) ? { text: v.text ?? "", attachments: v.attachments ?? [], pastes: v.pastes ?? null } : null;
 }
 
 /**
  * The one writer of kept drafts: text and images always go together, so neither outlives a reload without the other.
  */
-export function storeDraft(key, { text, attachments }) {
+export function storeDraft(key, { text, attachments, pastes = null }) {
   const all = { ...(shared(DRAFTS_KEY) ?? {}) };
-  const entry = text || attachments.length ? { text, attachments: attachments.map(({ name, file, rel }) => ({ name, file, rel })) } : null;
+  // pastes: the long pastes the text folds as "[Pasted text #n …]" (number → text), so a reload can still send them.
+  const folded = pastes && Object.keys(pastes).length ? pastes : null;
+  const entry = text || attachments.length ? { text, attachments: attachments.map(({ name, file, rel }) => ({ name, file, rel })), ...(folded ? { pastes: folded } : {}) } : null;
   if (JSON.stringify(all[key] ?? null) === JSON.stringify(entry)) return;
   delete all[key];
   if (entry) all[key] = entry;
