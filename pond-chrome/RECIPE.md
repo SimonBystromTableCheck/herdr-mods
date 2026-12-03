@@ -3,9 +3,8 @@
 The top and bottom of Pond's sidebar, from one mod used twice. At the top, the brand bar: a small
 pixel duck and "Pond", a Session history button (opens [`pond-history`](../pond-history/), Anthony Chapé's mod: install it too), a search button and a button that folds the sidebar to a narrow rail. At
 the bottom, the footer: Settings, Add machine and a duck button that opens Pond settings, with an
-optional seven-day token sparkline at its right end. With [`pond-routing`](../pond-routing/) (and agent-chat) installed, the footer also has a Routing
-button: a spinner while a routed brief runs, a red count of misses since you last looked, else a green dot; it opens the
-Routing window. Without pond-routing the button and its rail-menu item aren't shown (looked for every 30 s). Folded to the rail, the top becomes one expand
+optional seven-day token sparkline at its right end. With agent-chat 1.4+ (routed briefs) the footer also has a Routing (⇄)
+button. Until the `/route` skill and [`pond-routing`](../pond-routing/) are installed it shows an accent dot and opens agent-chat's **Set up routing** wizard; after that it opens the Routing window, with a spinner while a routed brief runs, a red count of misses since you last looked, else a green dot. Without agent-chat's routing the button and its rail-menu item aren't shown (looked for every 30 s). Folded to the rail, the top becomes one expand
 button and the footer one gear that opens a small menu. Cloned from `harns-chrome` in azaeldrm's
 Harness layout (github.com/azaeldrm/harns-layout, MIT; `LICENSE` in the folder), adapted for Pond by
 Anthony Chapé (github.com/anthonychape-tc/herdr-pond) and published here with his permission.
@@ -26,7 +25,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/pond-chrome". Wha
    On `pond-tree` (this repo) both blocks are already there.
 3. Install `pond-settings` from this repo too: the footer's duck opens it.
 
-**Version:** 1.2.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.3.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** no update pill of its own. Tell your Herdr agent "update my herdr mods" (or "update pond mods"). It follows `UPDATE.md`, installed in the mod folder, which checks this repo's `versions.json` and offers every newer version of the mods and layouts you have from here, with a backup of each. By hand: replace `mods/pond-chrome/` with this folder's copy (asking an agent to *install* it again adds a second copy instead). Your settings and data live outside the mod folder and are kept; edits you made inside the mod folder are not.
 
@@ -117,6 +116,11 @@ Both blocks fill their slot with the theme's `surface`.
   seven-day sparkline and hovering it opens the two-week card.
 
 ## Changes
+
+### 1.3.0 (2026-12-03)
+
+- The Routing button shows whenever agent-chat has routing: with a dot and agent-chat's Set up routing wizard until the `/route` skill and pond-routing are installed, then the Routing window.
+- Fixed: it showed (and failed to open) without pond-routing, as a missing file counted as installed.
 
 ### 1.2.0 (2026-12-03)
 

@@ -5,7 +5,7 @@ import { icon, mono } from "../ui/primitives.js";
 import { loadTags, loadRoles, loadPicks, picksFor, skillInstalled, detect, analyse, plan, brief, launchArgv, routeLine, delegates, modelName, tagColor, titleOf, ROLES,
   activeProfile, profileRouted, routingFor, sessionRouted, newRouteId, matches, suggestionEvents, typed } from "../model/route.js";
 import { target } from "../terminal-fix3.js";
-import { routingPieces, offerRouting } from "../routing-setup.js";
+import { routingPieces, openRoutingSetup } from "../routing-setup.js";
 
 const ROWS = 8;
 const RELOAD_MS = 4000;
@@ -417,7 +417,7 @@ export class RouteBar {
         : "these tags only hand work out";
     const command = tab
       ? `claude --model ${p.lead.model} --effort ${p.lead.effort} · ${this.skill ? "/route" : "brief"} with ${p.stages.length} stage${p.stages.length === 1 ? "" : "s"}`
-      : `the brief as a message here · the lead loads the route skill and keeps its model · ${routing === "on" ? "the roles run on their Agent Router models" : "the roles' models go in the Agent calls"} · tracked in route-telemetry.sqlite`;
+      : `the brief as a message here · ${this.skill === false ? "the brief carries the routing rules (no /route skill)" : "the lead loads the route skill"} and keeps its model · ${routing === "on" ? "the roles run on their Agent Router models" : "the roles' models go in the Agent calls"} · tracked in route-telemetry.sqlite`;
     return v_flex().id("route-plan").absolute().bottom_full().left(0).right(0).mb(6).p(14).gap(10).rounded(14)
       .border_1().border_color(t.border).bg(t.popover ?? t.raised).shadow_md().text_size(12.5)
       .on_mouse_down_out((_e, cx) => { if (this.planOpen) { this.planOpen = false; this.planClosedAt = Date.now(); cx.notify(); } })
@@ -469,7 +469,7 @@ export class RouteBar {
       // The skill or the Routing window missing: routing still works, this offers the rest (routing-setup.js).
       .when(this.skill === false || this.routingWindow === false, el => el.child(h_flex().id("route-setup").gap(8).items_center()
         .text_size(11.5).text_color(t.muted).cursor_pointer().hover(s => s.text_color(t.foreground))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.planOpen = false; offerRouting({ skill: this.skill, window: this.routingWindow }); cx.notify(); })
+        .on_click((_e, cx) => { cx.stop_propagation(); this.planOpen = false; openRoutingSetup(); cx.notify(); })
         .child(icon("route", 11, t.working))
         .child(div().min_w(0).truncate().child(`${[!this.skill && "No /route skill", !this.routingWindow && "no Routing window"].filter(Boolean).join(", ")}: set up routing…`))))
       .when(Boolean(this.error), el => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error)));

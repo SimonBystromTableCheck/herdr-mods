@@ -14,6 +14,7 @@ import { splitDiagrams, copyDiagramImage } from "./diagram-copy.js";
 import { splitReceipt } from "./model/receipt.js";
 import { canMirror } from "./harnesses/index.js";
 import { sendToVault, offerNotes } from "./notes.js";
+import { openRouting, isRoutingSetup, RoutingSetup } from "./routing-setup.js";
 import { modelList, fetchModels } from "./models.js";
 import { isHeader, terminalHeader } from "./header.js";
 import { designPx, zoomProbe } from "./measure.js";
@@ -84,6 +85,7 @@ export default class HerdrChat extends View {
     if (isHeader(props())) { this.asHeader = true; this.hovered = false; return; }
     if (isDiagramViewer(props())) { this.diagram = new DiagramViewer(cx); return; }
     if (isDiffViewer(props())) { this.diffView = new DiffViewer(cx); return; }
+    if (isRoutingSetup(props())) { this.routingSetup = new RoutingSetup(cx); return; }
     this.list = new ChatList();
     this.agentIndex = new AgentIndex();
     this.reader = new SessionReader(this);
@@ -613,7 +615,7 @@ export default class HerdrChat extends View {
   async sendToNotes(m, cx) {
     if (this.notesSending) return;
     // The vault and its folder are the Notes mod's settings: without that mod, offer to install it.
-    if (!(await readTextFile(`${appHome()}/mods/notes/mod.json`).then(() => true, () => false))) { offerNotes(); return; }
+    if ((await readTextFile(`${appHome()}/mods/notes/mod.json`).catch(() => null)) === null) { offerNotes(); return; }
     this.notesSending = true;
     const t = target();
     let saved = null;
@@ -1008,6 +1010,7 @@ export default class HerdrChat extends View {
     if (this.asHeader) return terminalHeader(this);
     if (this.diagram) return this.diagram.render(cx);
     if (this.diffView) return this.diffView.render(cx);
+    if (this.routingSetup) return this.routingSetup.render(cx);
     const t = theme();
     const active = target();
     if (chatKey(active) !== this.key) this.switchSession(active, chatKey(active));
@@ -1083,6 +1086,8 @@ export default class HerdrChat extends View {
           this.reader.session.open[key] = !this.reader.session.open[key]; cx.notify(); return;
         }
         if (row?.phase === "queued" && this.composer.canSendQueued() && this.queuedButtonAt(this.list.pointerX)) { this.composer.sendQueued(cx); return; }
+        // A routed brief: the Routing window, or the offer to set routing up (routing-setup.js).
+        if (row?.kind === "message" && row.role === "user" && row.route?.id && row.phase !== "queued") { openRouting(); return; }
         const opens = row?.kind === "tools" || (row?.kind === "step" && (this.reader.session.open[key] || stepHasBody(row.call)));
         if (opens) { this.reader.session.open[key] = !this.reader.session.open[key]; cx.notify(); }
       },

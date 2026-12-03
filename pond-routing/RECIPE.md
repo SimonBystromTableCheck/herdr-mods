@@ -18,7 +18,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/pond-routing". Wh
    and a gateway profile from [pond-profiles](../pond-profiles/); see agent-chat's recipe, "Routing (optional)", for
    the whole setup.
 
-agent-chat 1.3.0 offers this install itself (**set up routing…** in its Route popover). Open it with "Routing telemetry" in the command palette, or pond-chrome's Routing button (`mod.open {name: "pond-routing"}`).
+agent-chat 1.4.0's **Set up routing** wizard installs this item for you (pond-chrome's ⇄ button, or **set up routing…** in the Route popover). Open it with "Routing telemetry" in the command palette, or pond-chrome's Routing button (`mod.open {name: "pond-routing"}`).
 
 **Version:** 1.1.0 (see Changes at the end; also `"version"` in `mod.json`).
 

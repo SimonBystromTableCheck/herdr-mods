@@ -5,7 +5,6 @@ import { icon, mono } from "./primitives.js";
 import { modelName, tagColor } from "../model/route.js";
 import { roleOf, routedType } from "../model/runs.js";
 import { describeError, errorLine } from "../model/api-error.js";
-import { openRouting } from "../routing-setup.js";
 
 const REPORT_CAP = 4000;
 
@@ -384,8 +383,8 @@ export function routeStatus(t, route, s) {
   const tip = [`Route ${route.id}`, ...(s?.issues?.length ? s.issues.map(i => `· ${i}`) : started ? ["· nothing missed"] : []),
     "Saved in route-telemetry.sqlite"].join("\n");
   return h_flex().id(`route-status-${route.id}`).h(20).min_w(0).gap(6).items_center().text_size(11).font_family(mono())
-    .text_color(t.muted).tooltip(`${tip}\nClick: the Routing window`).cursor_pointer().hover(st => st.text_color(t.foreground))
-    .on_click((_e, cx) => { cx.stop_propagation(); openRouting(); })
+    // No click handler here: this is drawn in a virtual list row, where handlers throw. main.js onItemClick opens it.
+    .text_color(t.muted).tooltip(`${tip}\nClick the brief: the Routing window`)
     .child(spin ? svg(`${ICONS}/spinner.svg`).size(11).flex_none().text_color(t.working).spin(900) : icon("route", 11, color))
     .child(div().flex_none().text_color(color).child(state))
     .when(started, el => el.child(div().flex_none().text_color(s?.skill ? t.muted : t.working).child(s?.skill ? "· skill ✓" : "· no skill")))

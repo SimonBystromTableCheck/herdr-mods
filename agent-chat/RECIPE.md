@@ -25,7 +25,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/agent-chat". What
    (and `"lone": true` so a single pane gets it too). The ids must be exactly these: the mod switches
    with `layout.select {stack: "chat-view", child}`. On `pond-tree` (this repo) it already is.
 
-**Version:** 1.3.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.4.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** tell your Herdr agent "update my herdr mods". It follows `UPDATE.md` from this repo, which
 checks `versions.json` and offers every newer version of the mods and layouts you have from here, with
@@ -120,12 +120,12 @@ as Claude Code's own `Explore` / `general-purpose`.
 | `python3` (`py -3` on Windows) | route telemetry, the card's subagent details | install Python 3 (stdlib only) | sending works; no telemetry, no Route card details |
 | `route-telemetry.sqlite` | the record of every routed send | nothing: created on first use in `~/.config/herdr-app/` (`ROUTE_TELEMETRY_DB` overrides) | — |
 | `route-tags.json` | your tags: words, roles, brief line | nothing: written with 8 defaults the first time the chat opens; edit it or use the Routing window's Tags tab | — |
-| the `/route` skill | the lead loads the routing protocol (dispatch, labels, receipt) | install the [`pond-routing`](../pond-routing/) item: its `skills/route/` goes to `~/.claude/skills/route/` (`install.sh` does this) | the brief goes as plain text; the lead follows its `## Route` section on its own |
+| the `/route` skill | the lead loads the routing protocol (dispatch, labels, receipt) | the **Set up routing** wizard installs it into `$CLAUDE_CONFIG_DIR/skills/route` (else `~/.claude/skills/route`); `install.sh` does too | the brief goes as plain text; the lead follows its `## Route` section on its own |
 | [Agent Router](https://github.com/alexandernicholson/agent-router) | pins each role to a model (Haiku scouts, Opus reviewer…) | in Claude Code: `/plugin marketplace add alexandernicholson/agent-router`, then `/plugin install agent-router@agent-router-tools`; set all five role models (`scout_model`, `reviewer_model`, `security_reviewer_model`, `task_model`, `sonic_model`) in the plugin's options, or with pond-profiles' setup wizard / the Routing window's Tags tab | roles run as `Explore` / `general-purpose` with a `model` hint |
 | a gateway profile | Agent Router only routes when Claude Code talks to an Anthropic-compatible endpoint (`ANTHROPIC_BASE_URL`) | a [`pond-profiles`](../pond-profiles/) (cvm) profile whose env sets `ANTHROPIC_BASE_URL` | the composer says "Agent Router is off" and uses the fallback types |
-| [`pond-routing`](../pond-routing/) | the Routing window: hits and misses over time, every route, the Tags editor, a Claude coach | install the item, or click **set up routing…** in the Route popover (shown while the skill or the window is missing) or the strip under a routed brief: both open a confirm that starts Claude to install it | no window; `pond-chrome` hides its Routing button |
+| [`pond-routing`](../pond-routing/) | the Routing window: hits and misses over time, every route, the Tags editor, a Claude coach | the **Set up routing** wizard (below) installs it | no window; `pond-chrome`'s ⇄ button opens the wizard |
 
-Clicking the strip under a routed brief opens the Routing window (or the setup offer without it). Skills are looked
+**Set up routing** is a wizard (a dialog, like the Claude panel's setup): Python 3, the `/route` skill, the Routing window, then Agent Router (optional), each with its state and an Install button. The skill and the window are copied from a shallow `git clone` of this repo (needs git), never over an existing folder. It opens from pond-chrome's ⇄ button (until both are installed; a dot shows on it), from **set up routing…** in the Route popover, and from a click on a routed brief while they're missing; with both installed those open the Routing window. Skills are looked
 up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 
 `python3 -I mods/agent-chat/model/route_telemetry.py report` prints the last routes in a terminal (`show <id>`, `--json`).
@@ -142,7 +142,7 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 - Routing: `model/route.js` (tags, detect, plan, the brief), `components/route-bar.js` (suggested tags, the plan),
   `model/route-telemetry.js` + `model/route_telemetry.py` (SQLite record and verdicts), `model/runs.js` +
   `model/subagents.py` (the Route card's subagents, read from Claude Code's `<session>/subagents/`), `ui/agents-card.js`,
-  `gateway.js` (a gateway profile's model catalog), `routing-setup.js` (what's installed; the setup offer).
+  `gateway.js` (a gateway profile's model catalog), `routing-setup.js` (what's installed; the Set up routing wizard, opened as an agent-chat dialog with `props.routingSetup`).
 - Vendored: `vendor/pele` (mermaid diagram layout, MIT, kepano) and `backdrop/vendor/ascii-sharks`
   (MIT, drewdi). The mod's own `LICENSE` is azaeldrm's MIT licence.
 - `herdr`: `agents`, `terminals`, `panes`, `spaces`, `focused`, `layout`, `theme`, `shared`, `setShared`,
@@ -203,6 +203,13 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 - A Codex, Pi or OpenCode tab also shows its conversation.
 
 ## Changes
+
+### 1.4.0 (2026-12-03)
+
+- **Set up routing** wizard replaces 1.3.0's confirm-and-Claude-tab: Python 3, the `/route` skill, the Routing window and Agent Router (optional) as steps, installed in place from this repo. Opened by pond-chrome's ⇄ button, the Route popover and a click on a routed brief.
+- Fixed: the strip under a routed brief had a click handler inside the chat's virtual list, which made Herdr refuse to draw that message (a red "could not be drawn" box). A click on the brief opens routing instead.
+- Fixed: "is it installed" checks treated a missing file as present (`readTextFile` gives null, it doesn't fail), so Send to Notes never offered to install Notes and routing thought it was set up.
+- The Route popover no longer says the lead loads the route skill when there's no skill.
 
 ### 1.3.0 (2026-12-03)
 

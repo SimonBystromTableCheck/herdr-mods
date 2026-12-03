@@ -38,21 +38,28 @@ export default class WorkspaceChrome extends View {
    */
   watchRouting(cx) {
     this.routing = null; this.routingAt = 0; this.routingSeen = undefined;
-    // The button shows only with the Routing window (mods/pond-routing) and the telemetry it reads (agent-chat) installed:
-    // looked for at start and every 30 s, so installing either brings it in.
-    this.routingInstalled = false; this.installedAt = 0;
+    // The button shows when agent-chat has routing (its telemetry script). It opens the Routing window once that
+    // (mods/pond-routing) and the /route skill are installed, else agent-chat's Set up routing wizard. Looked for at
+    // start and every 30 s, so installing either changes it.
+    this.routingInstalled = false; this.routingReady = false; this.installedAt = 0;
     const lookForRouting = (cx) => {
       this.installedAt = Date.now();
       cx.spawn(async (cx) => {
-        const has = async path => (await readTextFile(`${appHome()}/${path}`).then(() => true, () => false));
-        const installed = (await has("mods/pond-routing/mod.json")) && (await has("mods/agent-chat/model/route_telemetry.py"));
-        if (installed !== this.routingInstalled) { this.routingInstalled = installed; this.routingAt = 0; cx.notify(); }
+        // readTextFile resolves null for a missing file (it doesn't reject).
+        const has = async path => (await readTextFile(`${appHome()}/${path}`).catch(() => null)) !== null;
+        const installed = await has("mods/agent-chat/model/route_telemetry.py");
+        const dir = await exec("sh", ["-c", 'printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"']).then(r => r.stdout.trim(), () => null);
+        const skill = dir ? (await readTextFile(`${dir}/skills/route/SKILL.md`).catch(() => null)) !== null : false;
+        const ready = installed && skill && (await has("mods/pond-routing/mod.json"));
+        if (installed !== this.routingInstalled || ready !== this.routingReady) {
+          this.routingInstalled = installed; this.routingReady = ready; this.routingAt = 0; cx.notify();
+        }
       });
     };
     lookForRouting(cx);
     const poll = (cx) => {
       if (Date.now() - this.installedAt > 30000) lookForRouting(cx);
-      if (!this.routingInstalled) return;
+      if (!this.routingReady) return;
       const seen = shared("routing.seenAt") ?? null;
       const due = Date.now() - this.routingAt > ((this.routing?.running ?? 0) > 0 ? 5000 : 30000);
       if (this.routingBusy || window()?.visible === false || (!due && seen === this.routingSeen)) return;
@@ -71,15 +78,22 @@ export default class WorkspaceChrome extends View {
     cx.timer.every(2000, poll);
   }
 
+  /** The Routing window, or agent-chat's Set up routing wizard while the window or the /route skill is missing. */
+  openRouting() {
+    if (this.routingReady) run("mod.open", { name: "pond-routing" });
+    else openOverlay({ mod: "agent-chat", kind: "dialog", width: 580, height: 640, props: { routingSetup: true } });
+  }
+
   /** The footer's routing button: opens the Routing window; a spinner while a route runs, else misses or a green dot. */
   routeButton(t, size) {
-    const s = this.routing ?? {}, n = s.routes ?? 0, misses = s.misses ?? 0, running = (s.running ?? 0) > 0;
-    const tip = running ? `Routing · ${s.running} running` : misses ? `Routing · ${misses} of ${n} missed since you looked`
+    const s = this.routingReady ? this.routing ?? {} : {}, n = s.routes ?? 0, misses = s.misses ?? 0, running = (s.running ?? 0) > 0;
+    const tip = !this.routingReady ? "Routing · set up" : running ? `Routing · ${s.running} running` : misses ? `Routing · ${misses} of ${n} missed since you looked`
       : n ? `Routing · ${s.hits} of ${n} hit since you looked` : "Routing";
     return div().id("routing").relative().size(size).flex_none().flex().items_center().justify_center().rounded(7).cursor_pointer()
       .text_color(running ? t.working : t.muted).hover(st => st.bg(t.hover).text_color(t.foreground)).tooltip(tip)
-      .on_click(() => run("mod.open", { name: "pond-routing" }))
+      .on_click(() => this.openRouting())
       .child(svg("mods/pond-chrome/icons/route.svg").size(15))
+      .when(!this.routingReady, el => el.child(div().absolute().top(3).right(3).size(6).rounded_full().bg(t.accent)))
       .when(running, el => el.child(svg("mods/pond-chrome/icons/spinner.svg").absolute().top(1).left(1).size(size - 2).text_color(t.working).spin(1100)))
       .when(!running && misses > 0, el => el.child(div().absolute().top(0).right(-2).min_w(14).h(14).px(3).flex().items_center().justify_center()
         .rounded(7).bg("#dc3c3d").border_2().border_color(t.surface).text_size(8.5).font_semibold().text_color("#ffffff").child(String(misses))))
@@ -155,7 +169,7 @@ export default class WorkspaceChrome extends View {
         settings: () => run("app.settings"),
         machine: () => run("mod.open", { name: "machine-add" }),
         pond: () => openOverlay({ mod: "pond-settings", kind: "dialog", width: 640, height: 600 }),
-        routing: () => run("mod.open", { name: "pond-routing" }),
+        routing: () => this.openRouting(),
       };
       if (collapsed) return h_flex().size_full().bg(t.surface).items_center().justify_center().child(this.railMenu(t, ready, actions));
       const gear = icon("settings", "settings", ready ? "Settings · update ready" : "Settings", actions.settings, ready);

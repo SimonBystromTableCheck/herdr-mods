@@ -78,7 +78,7 @@
       "path": "pond-pins/mods/pond-pins"
     },
     "pond-chrome": {
-      "version": "1.2.0",
+      "version": "1.3.0",
       "item": "pond-chrome",
       "path": "pond-chrome/mods/pond-chrome"
     },
@@ -93,7 +93,7 @@
       "path": "pond-usage/mods/pond-usage"
     },
     "agent-chat": {
-      "version": "1.3.0",
+      "version": "1.4.0",
       "item": "agent-chat",
       "path": "agent-chat/mods/agent-chat"
     },
@@ -135,7 +135,7 @@
       ]
     },
     "pond-tree": {
-      "version": "1.2.0",
+      "version": "1.2.1",
       "item": "pond-tree",
       "path": "pond-tree/layouts/pond-tree.json",
       "mods": [
