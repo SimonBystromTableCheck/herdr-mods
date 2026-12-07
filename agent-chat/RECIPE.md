@@ -25,7 +25,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/agent-chat". What
    (and `"lone": true` so a single pane gets it too). The ids must be exactly these: the mod switches
    with `layout.select {stack: "chat-view", child}`. On `pond-tree` (this repo) it already is.
 
-**Version:** 1.4.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.5.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** tell your Herdr agent "update my herdr mods". It follows `UPDATE.md` from this repo, which
 checks `versions.json` and offers every newer version of the mods and layouts you have from here, with
@@ -46,6 +46,8 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
   - **Status line**, 24px, 11.5px text: while working, a `accent` spark cycling `·✢✶✻✽` and the
     agent's activity ("Reading files…") with the turn's running time; after a turn, `✻ Worked for 3m
     50s` in `dim`; a dot and "machine isn't answering · messages as of 14:02" with **Retry** when reads fail.
+    While Claude Code compacts, a pulsing gauge, "Compacting conversation" and a thin sweeping bar
+    (with "context was full" for an automatic one) and how long it has taken.
     A question from the agent replaces it with the **question card** (below).
   - **Message box**: radius 18, `surface`, 1px `input` border, 15px text, attachments above the text,
     the agent's suggested next prompt as a dim line above the box (click to use it), and a 32px round
@@ -87,6 +89,9 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
   mentioned (`@path`, Claude Code), pasted (Codex) or given as a path (Pi, OpenCode).
 - **Skills:** typing the harness's trigger (`/`, `$` or `@`) opens a skill menu from its skill folders
   and the log; ↑/↓ move, Tab accepts, Esc closes.
+- **Compaction divider:** where Claude Code compacted the conversation, a rule with a pill in the
+  middle: gauge icon, "Conversation compacted", "271k → 15k tokens · auto (or /compact) · took 41s".
+  Clicking it opens the summary the agent continues from, rendered as markdown.
 - **Question card:** permission prompts and multiple-choice questions read off the screen
   (`hc read`) show as a card with numbered options, multi-select, tabs and a text row; picking one
   presses the keys in the terminal (Codex daemon requests are answered through the daemon).
@@ -203,6 +208,12 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 - A Codex, Pi or OpenCode tab also shows its conversation.
 
 ## Changes
+
+### 1.5.0 (2026-12-07)
+
+- Compaction shows: a "Compacting conversation" status line while it runs (read off the screen), and a "Conversation compacted" divider where it happened, with tokens before → after, auto or /compact, how long it took, and a click that opens the summary the agent continues from. The Claude Code reader emits these as `K|` lines.
+- Running subagent cards are calmer: a small spinner instead of the moving bar, and no live tool-call subtitle.
+- Fixed: a long transcript could overrun Herdr's render time limit (the active terminal was looked up once per row); a render error now shows its stack.
 
 ### 1.4.0 (2026-12-03)
 

@@ -155,6 +155,12 @@ def claude_records(lines):
                 shows = isinstance(content, str) or any(isinstance(c, dict) and c.get("type") == "text" for c in content or [])
                 recs.append({"u": o["uuid"], "p": o.get("parentUuid") or o.get("logicalParentUuid"), "o": o, "v": shows and not o.get("isMeta")})
                 continue
+        if '"compact_boundary"' in line:
+            o = loads(line)
+            if isinstance(o, dict) and o.get("subtype") == "compact_boundary" and o.get("uuid"):
+                recs.append({"u": o["uuid"], "p": o.get("parentUuid") or o.get("logicalParentUuid"), "v": False,
+                             "o": {"type": "compact", "uuid": o["uuid"], "timestamp": o.get("timestamp"), "meta": o.get("compactMetadata") or {}}})
+                continue
         if '"queued_command"' in line and '"type":"attachment"' in line:
             o = loads(line)
             a = (o or {}).get("attachment") or {}
@@ -248,6 +254,23 @@ def claude_runs_with(lines):
         if seen_reply and "mode" in meta and "effort" in meta: break
 
 def claude_entry(o):
+        if o.get("type") == "compact":
+            # Claude Code summarised the conversation to free context: a divider in the chat, with its numbers.
+            md = o.get("meta") or {}
+            e = {"kind": "compact", "id": o["uuid"], "trigger": str(md.get("trigger") or ""), "at": iso_time(o.get("timestamp"))}
+            for k, src in (("pre", "preTokens"), ("post", "postTokens"), ("ms", "durationMs")):
+                if isinstance(md.get(src), (int, float)): e[k] = int(md[src])
+            entries.append(e)
+            return
+        if o.get("isCompactSummary") and not o.get("isSidechain"):
+            # The summary the agent continues from: it goes with its divider (opened by a click), not as a message.
+            content = (o.get("message") or {}).get("content")
+            text = content if isinstance(content, str) else "\n".join(str(c.get("text") or "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text")
+            text = re.sub(r"(?s)<system-reminder>.*?</system-reminder>\s*", "", text)
+            text = re.sub(r"^This session is being continued from a previous conversation[^\n]*\n+", "", text.strip())
+            text = re.sub(r"^Summary:\s*\n", "", text.strip())
+            if o.get("parentUuid"): entries.append({"kind": "compact", "id": o["parentUuid"], "summary": clip(text)})
+            return
         if o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return
         content = (o.get("message") or {}).get("content")
         at = iso_time(o.get("timestamp"))

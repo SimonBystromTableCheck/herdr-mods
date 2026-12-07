@@ -67,18 +67,12 @@ function itemOf(call, runs, reports, stops, working) {
 }
 
 function stateIcon(t, state) {
-  if (state === "running") return svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900);
+  if (state === "running") return svg(`${ICONS}/spinner.svg`).size(13).mx(0.5).flex_none().text_color(t.working).opacity(0.75).spin(1400);
   if (state === "stopping") return svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.muted).spin(900);
   if (state === "done") return icon("circle-check", 14, t.ansi2 ?? t.accent);
   if (state === "stopped") return div().size(14).flex_none().flex().items_center().justify_center().child(icon("stop-filled", 13, t.muted));
   if (state === "failed") return icon("x", 13, t.blocked);
   return div().size(13).flex_none().rounded(7).border_1().border_dashed().border_color(t.input);
-}
-
-/** A thin bar with a light running along it, while a subagent works (an animation the app runs, not a timer). */
-function workingBar(t) {
-  return div().relative().w_full().h(3).rounded(2).overflow_hidden().bg(t.raised)
-    .child(div().absolute().top(0).h(3).w(90).rounded(2).bg(t.working).opacity(0.85).loop("left", { from: -90, to: 720, period: 1500 }));
 }
 
 function modelChip(t, it, id) {
@@ -165,7 +159,7 @@ function detailActions(t, it, id, act) {
     .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(10.5).text_color(t.dim).child(facts));
 }
 
-/** One subagent's line, and under it a moving bar and what it's doing while it works, or its report when back. */
+/** One subagent's line (its spinner says it's working), and under it its report when back. */
 function itemRow(t, it, key, i, opened, badge, expanded, act, flashing) {
   const id = `${key}-a${i}`;
   return v_flex().w_full().gap(4).py(3)
@@ -180,12 +174,9 @@ function itemRow(t, it, key, i, opened, badge, expanded, act, flashing) {
         .font_family(mono()).text_size(10.5).text_color(t.accent).child(String(badge ?? "")))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(it.state === "stopped" ? t.muted : t.foreground).child(String(it.label ?? "")))
       .when(Boolean(it.info?.model), el => el.child(modelChip(t, it, `${id}-model`)))
-      .child(div().flex_none().text_size(11.5).text_color(it.state === "running" ? t.working : t.muted).child(it.stat))
+      .child(div().flex_none().text_size(11.5).text_color(t.muted).child(it.stat))
       .when(lineStop(it, act), el => el.child(smallButton(t, `${id}-stop`, "", "stop-filled", t.muted, "Stop this subagent", LINE_STOP_W)))
       .child(icon(expanded ? "chevron-down" : "chevron-right", 11, t.dim)))
-    .when(!expanded && (it.state === "running" || it.state === "stopping"), el => el.child(v_flex().w_full().pl(22).gap(4)
-      .child(workingBar(t))
-      .when(Boolean(it.info?.last), el => el.child(div().w_full().truncate().font_family(mono()).text_size(11).text_color(t.dim).child(it.info.last)))))
     .when(!expanded && it.state === "stopped", el => el.child(div().w_full().pl(22).truncate().font_family(mono()).text_size(11).text_color(t.dim)
       .child(it.info?.last ? `stopped at ${it.info.last}` : "stopped before it started")))
     .when(!expanded && it.state === "failed", el => el.child(div().w_full().pl(22).truncate().text_size(12.5).text_color(t.blocked)

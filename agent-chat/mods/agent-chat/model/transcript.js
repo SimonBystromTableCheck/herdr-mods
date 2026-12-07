@@ -190,7 +190,7 @@ function callDigest(c) {
 function digest(m) {
   let d = DIGESTS.get(m);
   if (d === undefined) {
-    d = m.text != null ? hash(sample(m.text) + (m.images ?? []).join("|") + (m.stats ? JSON.stringify(m.stats) : "") + (m.at ? `@${m.at}` : "")) : hash((m.calls ?? []).map(callDigest).join("|"));
+    d = m.kind === "compact" ? hash(String(m.id)) : m.text != null ? hash(sample(m.text) + (m.images ?? []).join("|") + (m.stats ? JSON.stringify(m.stats) : "") + (m.at ? `@${m.at}` : "")) : hash((m.calls ?? []).map(callDigest).join("|"));
     DIGESTS.set(m, d);
   }
   return d;

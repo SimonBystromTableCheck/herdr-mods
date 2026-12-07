@@ -63,7 +63,7 @@
       "path": "workbench/mods/workbench"
     },
     "notes": {
-      "version": "1.1.0",
+      "version": "1.2.0",
       "item": "notes",
       "path": "notes/mods/notes"
     },
@@ -93,7 +93,7 @@
       "path": "pond-usage/mods/pond-usage"
     },
     "agent-chat": {
-      "version": "1.4.0",
+      "version": "1.5.0",
       "item": "agent-chat",
       "path": "agent-chat/mods/agent-chat"
     },
@@ -115,7 +115,7 @@
   },
   "layouts": {
     "pond": {
-      "version": "1.13.3",
+      "version": "1.13.4",
       "item": "pond",
       "path": "pond/layouts/pond.json",
       "mods": [
@@ -135,7 +135,7 @@
       ]
     },
     "pond-tree": {
-      "version": "1.2.1",
+      "version": "1.2.2",
       "item": "pond-tree",
       "path": "pond-tree/layouts/pond-tree.json",
       "mods": [

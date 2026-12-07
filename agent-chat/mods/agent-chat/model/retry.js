@@ -10,7 +10,7 @@ const READ_EVERY = 1500;   // ms between screen reads while the agent works
 const FRESH = 4000;        // ms a retry stays shown after the screen last showed it
 
 export class RetryWatch {
-  constructor() { this.key = ""; this.retry = null; this.seenAt = 0; this.readAt = 0; this.reading = false; }
+  constructor() { this.key = ""; this.retry = null; this.seenAt = 0; this.readAt = 0; this.reading = false; this.compacting = null; }
 
   /** Every view tick: reads the screen now and then while `t` (shown as `key`) works; redraws when the retry changes. */
   tick(t, key, visible, cx) {
@@ -20,8 +20,14 @@ export class RetryWatch {
     this.reading = true; this.readAt = Date.now();
     cx.spawn(async cx => {
       try {
-        const found = retryOnScreen(await readScreen(t, 0));
+        const screen = await readScreen(t, 0);
+        const found = retryOnScreen(screen);
         if (this.key !== key) return;
+        // "✻ Compacting conversation… (34s · esc to interrupt)": shown from the first sighting until it's gone.
+        const tail = String(screen ?? "").split("\n").slice(-16).join("\n");
+        const compact = /Compacting conversation/i.test(tail);
+        if (compact && !this.compacting) { this.compacting = { since: Date.now(), detail: /auto-?compact/i.test(tail) ? "context was full" : "" }; cx.notify(); }
+        else if (!compact && this.compacting) { this.compacting = null; cx.notify(); }
         if (found) {
           const same = this.retry && this.retry.attempt === found.attempt && this.retry.raw === found.raw;
           if (!same) { this.retry = found; this.seenAt = Date.now(); cx.notify(); }
@@ -30,7 +36,10 @@ export class RetryWatch {
     });
   }
 
-  clear(cx) { if (this.retry) { this.retry = null; cx.notify(); } }
+  clear(cx) { if (this.retry || this.compacting) { this.retry = null; this.compacting = null; cx.notify(); } }
+
+  /** The compaction under way, { since, detail }, or null. */
+  compactingShown(key) { return this.compacting && key === this.key ? this.compacting : null; }
 
   /** The retry to show, with the seconds left before it tries again, or null. */
   shown(key) {

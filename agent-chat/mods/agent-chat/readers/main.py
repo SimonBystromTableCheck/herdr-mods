@@ -34,5 +34,6 @@ for e in (recent(entries) if state["fresh"] else entries):
     if k == "call": emit("C|" + esc(e["id"]) + "|" + esc(json.dumps(e["call"], separators=(",", ":"), ensure_ascii=False)))
     elif k == "out": emit("O|" + esc(e["id"]) + "|" + esc(e["text"]))
     elif k == "reasoning": emit("R|" + esc(e["text"]))
+    elif k == "compact": emit("K|" + esc(json.dumps({x: v for x, v in e.items() if x != "kind"}, separators=(",", ":"), ensure_ascii=False)))
     else: emit("M|" + e["role"] + "|" + e["phase"] + "|" + esc(e["text"]) + ("|" + esc(json.dumps(e["images"])) if e.get("images") else ""))
 flush()

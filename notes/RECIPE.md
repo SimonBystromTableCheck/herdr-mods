@@ -16,7 +16,9 @@ need the `pond` layout. What the agent does:
 1. Tell the person: the mod runs programs (`rg`, `git`, `mkdir`, `mv`, `test`, `open`/`xdg-open`,
    their editor, and, from the setup screen only when they click, `brew install`), reads and writes
    files in the vault they choose, writes `~/.config/herdr-app/notes.json`, and can copy
-   `feature-todo` to `~/.local/bin`. No network, except Homebrew installs they start.
+   `feature-todo` to `~/.local/bin`. No network, except Homebrew installs they start. The optional
+   Outputs step (only when they click Turn on) adds a rule block to `~/.claude/CLAUDE.md` and a
+   PostToolUse hook to `~/.claude/settings.json`, and links `outputs` into `~/.local/bin`.
 2. Copy `mods/notes/` into `~/.config/herdr-app/mods/` and run
    `herdr-app check ~/.config/herdr-app/mods/notes`. Copy the folder; don't symlink it (a symlinked
    mod folder draws no icons).
@@ -39,7 +41,7 @@ need the `pond` layout. What the agent does:
 Without changing the tab bar, it also opens beside a terminal:
 `herdr-app do pane.split --direction right --mod notes` (`q` closes that pane).
 
-**Version:** 1.1.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.2.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** an "Update available" pill appears in its header when this repo publishes a newer
 version; click it, confirm, and a new Claude tab updates just this mod (following `UPDATE.md`). Or
@@ -52,7 +54,7 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
 
 - **Setup screen** (first open, and later from ⚙ in the header), on `background`, scrolling:
   - "Set up Notes" in 15px semibold and a one-line 11.5px `dim` explanation.
-  - Five step cards (10px padding, 8px corners, `border`): a numbered circle that turns into a
+  - Six step cards (10px padding, 8px corners, `border`): a numbered circle that turns into a
     green (`ansi2`) ✓ when done, a semibold title, 11.5px `dim` text, warnings in `ansi3`:
     1. **Obsidian (recommended)**: "Install with Homebrew" (when `brew` is there) or "Download Obsidian".
     2. **Your vault** (the only required step, accent-bordered circle): the vaults Obsidian knows as
@@ -63,11 +65,12 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
        folder" (default `Herdr`, hint `<vault>/<folder>/<repo>/<branch>.md`).
     5. **TODOs from agents (optional)**: **Install** copies `feature-todo` to `~/.local/bin`; once
        installed, **Copy instructions for your agents** and **Reinstall**.
+    6. **Outputs from agents (optional)**: **Turn on** / **Turn off** the agent rule and hook below.
   - A footer line ("Choose a vault to finish." / "Settings are saved to ~/.config/herdr-app/notes.json."),
     **Check again** and **Finish** (`solid` primary, disabled without a vault).
 - **Panel**, rounded 10px, `accent` border while it has the keyboard:
   - A 34px tab strip: **1 Feature**, **2 `<repo>`** (the space's repo, "Repo" outside one),
-    **3 Vault**, the chosen one on `raised`; then the update pill, search, + and ⚙ icon buttons.
+    **3 Vault**, **4 Outputs**, the chosen one on `raised`; then the update pill, search, + and ⚙ icon buttons.
   - **Feature**, when this branch has no note: `<repo> · <branch>`, "No note for this branch yet.
     It would be Herdr/…/….md, linked from the repo's note." and **Create feature note ⏎**. Outside a
     git repo or on a detached HEAD, a line saying so.
@@ -80,6 +83,9 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
     each note's folder on the right.
   - **Repo / Vault**: notes newest first, a file icon, the name and its folder on the right
     (10.5px `dim`). Repo shows `Herdr/<repo>/`.
+  - **4 Outputs**: files agents made for this branch (HTML pages, PDFs, images), each with a
+    Quick Look thumbnail (52×40, amber border for a file outside the vault), its title, file name
+    and date, grouped by day; `v` cycles branch / repo / all (grouped by repo › branch).
   - **Find** (`f` by name, `/` inside notes): an input under the tab strip labelled `name` or
     `text`; text matches show `line: text` under the note's name.
   - A keycap footer (`keybar.js`) with the keys for what's on screen and `?` for all of them.
@@ -109,6 +115,18 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
   shows every key. The chosen tab is remembered.
 - **Setup:** opens until finished once, and again when the saved vault folder is gone. Escape or
   Back returns to the notes once it's done. Finish writes `notes.json` and loads the vault.
+- **Outputs:** files agents make for you to look at live in the vault, per branch:
+  `Herdr/<repo>/outputs/<branch>/…`, indexed in `Herdr/.outputs.jsonl` (add/rm events, the last per
+  path wins) and linked from the feature note's `## Outputs` section (after Todos) as
+  `- [Title](outputs/<branch>/file.html) · YYYY-MM-DD`. The `outputs` helper: `outputs dir` prints
+  (and makes) this branch's folder; `add <file> ["Title"]`, `ls [--all]`, `rm`, `mv <file|folder>`
+  (moves a file or folder into the vault and re-points the index and links), `json` (for the
+  panel). With the setup step on, a Claude Code PostToolUse hook on Write lists files written into an
+  outputs folder, and for files written outside the vault and any repo tells the agent to use
+  `outputs dir`. In the tab: `/` or `f` searches names, Tab switches to text inside the files
+  (`rg`), Enter opens, `r` reveals, `y` copies the path, `o` opens the feature note, `s` sends the
+  path to the agent, `m` moves an outside file (or its /tmp folder) into the vault, `D` unlists it.
+  Relative links in a note open next to the note.
 - **`feature-todo "item" ["item" …]`**, run inside a repo, does the feature-note creation above and
   adds `- [ ] item` lines after the last todo under `## Todos`; it prints the note's path, and exits
   2 with no vault, no repo or a detached HEAD so agents can fall back to `TODO.md`.
@@ -117,7 +135,9 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
 
 - `mod.json`: `{ "place": "none", "title": "Notes", "focusable": true, "panel": { "title": "Notes", "icon": "notes.svg", "leader": "N" } }`.
 - `main.js` (the View), `vault.js` (settings, the vault's files, links, rename, trash, git context,
-  templates), `setup.js` (the setup screen), `keybar.js`, `panel.js` and `update.js` (the shared
+  templates), `setup.js` (the setup screen), `outputs.js` (the Outputs tab), `outputs` (Python 3
+  helper and Claude Code hook; `--setup on|off` writes or removes the CLAUDE.md block between
+  `<!-- herdr:outputs -->` markers and the settings.json hook), `keybar.js`, `panel.js` and `update.js` (the shared
   files of this repo's panel mods), `feature-todo` (Python 3, no dependencies), lucide-style SVGs.
 - Settings: `~/.config/herdr-app/notes.json` `{ "vault": "~/…", "folder": "Herdr", "editor": ["nvim"], "setupDone": true }`.
   Without `vault`, the vault Obsidian has open, else the one it opened last, from Obsidian's
@@ -152,6 +172,10 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
   "Installing…" until then.
 - Mods can't import each other: `keybar.js`, `panel.js`, `update.js` are copies.
 
+- Thumbnails come from macOS Quick Look (`qlmanage -t`, then `sips`), cached under
+  `cache/notes/thumbs/` by path and mtime; elsewhere the tab shows file icons.
+- The hook only sees Claude Code's Write tool; files made by scripts need `outputs add`.
+
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/notes` passes.
@@ -167,6 +191,12 @@ the mod folder and are kept; if you installed `feature-todo`, reinstall it from 
   repo it exits 2.
 
 ## Changes
+
+### 1.2.0 (2026-12-07)
+
+- **Outputs tab** (key 4): files agents made for this branch, stored in the vault under `Herdr/<repo>/outputs/<branch>/` and linked from the feature note's `## Outputs` section. Quick Look thumbnails, branch / repo / all views, search by name or text, open, reveal, copy, send, move into the vault, unlist.
+- `outputs` helper (dir, add, ls, rm, mv, json) and an optional setup step that adds an agent rule to `~/.claude/CLAUDE.md` and a Claude Code Write hook that lists new files.
+- Relative file links in a note open next to the note.
 
 ### 1.1.0 (2026-11-27)
 

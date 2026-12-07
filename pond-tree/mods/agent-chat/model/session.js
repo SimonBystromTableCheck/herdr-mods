@@ -50,6 +50,7 @@ function parseTagged(r, line) {
   else if (tag === "NEED") r.need = true;
   else if (tag === "S") r.added.push({ kind: "tick", ...JSON.parse(decodeURIComponent(rest)) });
   else if (tag === "R") r.added.push({ kind: "reasoning", text: decodeURIComponent(rest) });
+  else if (tag === "K") { try { r.added.push({ kind: "compact", ...JSON.parse(decodeURIComponent(rest)) }); } catch {} }
   else if (tag === "C") {
     const [id, json] = rest.split("|");
     r.added.push({ kind: "call", id: decodeURIComponent(id), call: JSON.parse(decodeURIComponent(json)) });
@@ -87,6 +88,11 @@ export function applyRead(s, r) {
   for (const e of r.added) {
     if (e.kind === "call") { s.raw.push(e); if (e.id) s.calls.set(e.id, e.call); }
     else if (e.kind === "out") { const c = s.calls.get(e.id); if (c) c.o = e.text; }
+    // A compaction's summary can come in a later read than its divider: it joins the divider (a new object, so it redraws).
+    else if (e.kind === "compact" && s.raw.some(x => x.kind === "compact" && x.id === e.id)) {
+      const i = s.raw.findIndex(x => x.kind === "compact" && x.id === e.id);
+      s.raw[i] = { ...s.raw[i], ...Object.fromEntries(Object.entries(e).filter(([, v]) => v != null)) };
+    }
     else s.raw.push(e);
   }
   if (s.raw.length > 1200) s.raw = s.raw.slice(-1000);

@@ -514,6 +514,36 @@ function pastedBody(t, m, parts, unfolded) {
 }
 
 /** A message: the person's in a bubble (its images above it), the agent's as plain markdown across the column. */
+const kTokens = n => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+
+/**
+ * Where Claude Code compacted the conversation: a quiet divider ("Conversation compacted · 271k → 15k tokens · auto ·
+ * took 1m 10s"). The messages above stay in the chat; the agent now works from the summary, which a click opens below
+ * (main.js onItemClick: clicks can't be registered inside a list row).
+ */
+function compactRow(m, { t, open }) {
+  const opened = Boolean(open?.[m.key]) && Boolean(m.summary);
+  const bits = [
+    m.pre && m.post ? `${kTokens(m.pre)} → ${kTokens(m.post)} tokens` : null,
+    m.trigger === "auto" ? "auto" : m.trigger === "manual" ? "/compact" : null,
+    m.ms ? `took ${duration(m.ms / 1000)}` : null,
+  ].filter(Boolean);
+  const rule = () => div().flex_1().h(1).bg(t.border);
+  const pill = h_flex().id(`compact-${m.key}`).flex_none().max_w(560).h(26).px(12).gap(7).items_center().rounded(13)
+    .border_1().border_color(t.border).bg(t.surface).hover(s => s.bg(t.hover))
+    .tooltip(`Claude Code summarised the earlier conversation to free up context. The messages above stay here; the agent now works from the summary.${m.summary ? " Click to read it." : ""}`)
+    .child(icon("circle-gauge", 13, t.muted))
+    .child(div().flex_none().text_size(12).font_medium().text_color(t.muted).child("Conversation compacted"))
+    .when(bits.length > 0, el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(bits.join(" · "))))
+    .when(Boolean(m.summary), el => el.child(icon(opened ? "chevron-down" : "chevron-right", 12, t.dim)));
+  return v_flex().w_full().py(10).gap(8)
+    .child(h_flex().w_full().gap(10).items_center().child(rule()).child(pill).child(rule()))
+    .when(opened, el => el.child(v_flex().w_full().px(14).py(10).rounded(10).border_1().border_color(t.border).bg(t.surface)
+      .text_size(12.5).text_color(t.muted)
+      .child(div().pb(6).text_size(11).font_medium().text_color(t.dim).child("SUMMARY THE AGENT CONTINUES FROM"))
+      .child(markdown(`compact-body-${m.key}`, m.summary, t))));
+}
+
 function messageRow(m, { t, width, sent, machine, sendQueued, repo, tags, routes, sentPastes, open }) {
   if (m.role === "user") {
     const room = Math.min(620, Math.round(Math.min(COLUMN, (width ?? COLUMN) - 48) * 0.85));
@@ -615,6 +645,7 @@ export function row(m, ctx) {
     : m.kind === "copy" ? copyRow(m, ctx)
     : m.kind === "files" ? filesRow(m, ctx)
     : m.kind === "web" ? webRow(m, ctx)
+    : m.kind === "compact" ? compactRow(m, ctx)
     : messageRow(m, ctx);
   return body;
 }

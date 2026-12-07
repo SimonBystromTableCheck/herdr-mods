@@ -7,6 +7,7 @@ import { appHome, home, exec, pickFolder, notify } from "herdr";
 import * as V from "./vault.js";
 
 const HELPER = "~/.local/bin/feature-todo";
+const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const AGENT_NOTE = `When asked to add something to TODO / TODO.md, don't write a TODO.md in the repo: run
 \`feature-todo "One-line description (file:line)" ["another item" ...]\` from inside the repo. It adds
 the items under ## Todos in this repo and branch's note in the Obsidian vault and prints the note's path.
@@ -27,12 +28,13 @@ export function check(v, cx) {
       `[ -x ${HELPER.replace("~", "$HOME")} ] && echo helper=1`,
       `command -v python3 >/dev/null 2>&1 && echo python=1`,
       `pgrep -xi obsidian >/dev/null 2>&1 && echo running=1`,
+      `python3 ${q(`${appHome()}/mods/notes/outputs`)} --status 2>/dev/null | grep -qx on && echo outputs=1`,
       "true",
     ].join("; ");
     const r = await V.sh(script).catch(() => null);
     const has = Object.fromEntries((r?.stdout ?? "").split("\n").filter(l => l.includes("=")).map(l => l.split("=")));
     s.doctor = { app: has.app === "1", brew: has.brew === "1", rg: has.rg === "1", editor: has.editor === "1",
-      helper: has.helper === "1", python: has.python === "1", running: has.running === "1" };
+      helper: has.helper === "1", python: has.python === "1", running: has.running === "1", outputs: has.outputs === "1" };
     s.vaults = await V.knownVaults();
     if (!s.choice && s.vaults[0]) s.choice = s.vaults[0].path;
     delete s.busy.check;
@@ -183,6 +185,14 @@ export function setupView(v, t) {
         ? [button("helper-copy", "Copy instructions for your agents", null, cx => { cx.write_to_clipboard(AGENT_NOTE); v.flash("Copied: paste it into CLAUDE.md or AGENTS.md"); }, t),
            button("helper-reinstall", "Reinstall", null, cx => cx.spawn(async cx => installHelper(v, cx)), t, { busy: s.busy.helper })]
         : [button("helper-install", "Install", "primary", cx => cx.spawn(async cx => installHelper(v, cx)), t, { busy: s.busy.helper, disabled: !d.python })] },
+    { id: "outputs", title: "Outputs from agents (optional)", done: d?.outputs,
+      text: d?.outputs
+        ? "On: agents write pages for you into <repo>/outputs/<branch>/ in the vault, Claude Code's Write lists them, and each is linked from the branch's feature note. They show in the Outputs tab (4)."
+        : "Adds a short rule to ~/.claude/CLAUDE.md (write pages, mockups and reports for you into the branch's outputs folder in the vault, not /tmp), a Claude Code hook that lists the files its Write makes, and the outputs command in ~/.local/bin. Needs python3.",
+      warn: d && !d.python ? "python3 wasn't found." : null,
+      actions: !d ? [] : d.outputs
+        ? [button("outputs-off", "Turn off", null, cx => run(v, cx, "outputs", "Turning off…", `python3 ${q(`${appHome()}/mods/notes/outputs`)} --setup off`), t, { busy: s.busy.outputs })]
+        : [button("outputs-on", "Turn on", "primary", cx => run(v, cx, "outputs", "Turning on…", `python3 ${q(`${appHome()}/mods/notes/outputs`)} --setup on`), t, { busy: s.busy.outputs, disabled: !d.python })] },
   ];
 
   const row = (st, i) => {

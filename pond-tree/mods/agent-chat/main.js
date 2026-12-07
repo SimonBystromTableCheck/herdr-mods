@@ -391,6 +391,20 @@ export default class HerdrChat extends View {
           .border_1().border_color(t.border).text_size(12.5).text_color(t.foreground).hover(s => s.bg(t.hover))
           .on_click((_e, cx) => this.reader.retry(cx)).child("Retry"));
     }
+    // Claude Code compacting the conversation (read off its screen, model/retry.js): it logs nothing until it's done.
+    const compacting = active?.status === "working" ? this.retryWatch.compactingShown(this.key) : null;
+    if (compacting) {
+      const secs = (Date.now() - compacting.since) / 1000;
+      return h_flex().id("compact-line").w_full().max_w(COLUMN).h(24).pl(10).gap(8).items_center()
+        .tooltip("Claude Code is summarising the conversation so far to free up context. It carries on from the summary when it's done; the messages stay here.")
+        .child(div().w(12).flex_none().flex().justify_center().child(icon("circle-gauge", 13, t.accent).loop("opacity", { from: 0.4, to: 1, period: 1400 })))
+        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child("Compacting conversation"))
+        // A slim sweeping bar: progress isn't known, so it only says something is happening.
+        .child(div().w(72).h(3).flex_none().relative().rounded(2).overflow_hidden().bg(t.raised)
+          .child(div().absolute().top(0).h(3).w(24).rounded(2).bg(t.accent).opacity(0.7).loop("left", { from: -24, to: 72, period: 1600 })))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted)
+          .child([compacting.detail, secs >= 1 ? duration(secs) : ""].filter(Boolean).join(" · ")));
+    }
     const retry = active?.status === "working" ? this.retryWatch.shown(this.key) : null;
     if (retry) {
       const since = this.workingSince(active);
@@ -439,7 +453,7 @@ export default class HerdrChat extends View {
   render(cx) {
     if (this.initError) return div().p(20).text_color(theme().blocked).child(`herdr-chat init error: ${this.initError}`);
     try { return this.renderInner(cx); }
-    catch (e) { return div().p(20).text_color(theme().blocked).child(`herdr-chat render error: ${e?.stack ?? e}`); }
+    catch (e) { return div().p(20).text_color(theme().blocked).child(`herdr-chat render error: ${e?.message ?? e}\n${e?.stack ?? ""}`); }
   }
 
   /**
@@ -1057,10 +1071,10 @@ export default class HerdrChat extends View {
     const { body, measure } = this.list.render(cx, {
       rows, empty, t, inner, gutter, zoom: this.zoom, beforeScroll: () => this.noticeVisit(),
       // An agents card grows as its subagents report back: measured again whenever what's read of them changes.
-      heightKey: m => `${m.key}${this.reader.session.open[m.key] ? ":open" : ""}${m.kind === "message" && m.images?.length ? `:${m.images.map(p => (previewFile(this.composer.sent, p, target()?.machine) ? 1 : 0)).join("")}` : ""}${m.kind === "diagram" ? `:${diagramFor(m.text, t).state}` : ""}${m.kind === "tools" ? `:${thumbsKey(m.calls, target()?.machine)}` : ""}${m.kind === "web" ? `:${inner}` : ""}${m.kind === "agents-part" ? `:${this.agentRuns.version}:${working ? "w" : ""}:${this.reader.session.open[m.card.key] ? "o" : ""}` : ""}${m.route?.id || m.receipt ? `:${this.routeTelemetry.version}` : ""}`,
+      heightKey: m => `${m.key}${this.reader.session.open[m.key] ? ":open" : ""}${m.kind === "message" && m.images?.length ? `:${m.images.map(p => (previewFile(this.composer.sent, p, active?.machine) ? 1 : 0)).join("")}` : ""}${m.kind === "diagram" ? `:${diagramFor(m.text, t).state}` : ""}${m.kind === "tools" ? `:${thumbsKey(m.calls, active?.machine)}` : ""}${m.kind === "web" ? `:${inner}` : ""}${m.kind === "agents-part" ? `:${this.agentRuns.version}:${working ? "w" : ""}:${this.reader.session.open[m.card.key] ? "o" : ""}` : ""}${m.route?.id || m.receipt ? `:${this.routeTelemetry.version}` : ""}`,
       waitsFor: m => m.kind === "diagram" && diagramFor(m.text, t).state === "queued",
-      row: m => row(m, { t, open: this.reader.session.open, width: this.width, gutter, sent: this.composer.sent, machine: target()?.machine, copied: this.copied, notesSent: this.sentNote,
-        repo: this.git.repoFor(target()?.cwd), runs: this.agentRuns, routes: this.routeTelemetry, working, tags: this.composer.routes.tags,
+      row: m => row(m, { t, open: this.reader.session.open, width: this.width, gutter, sent: this.composer.sent, machine: active?.machine, copied: this.copied, notesSent: this.sentNote,
+        repo: this.git.repoFor(active?.cwd), runs: this.agentRuns, routes: this.routeTelemetry, working, tags: this.composer.routes.tags,
         agentActions: this.agentActions, sentPastes: sentPastes(this.key, shared),
         sendQueued: this.composer.canSendQueued() ? cx => this.composer.sendQueued(cx) : null }),
       onItemClick: (key, cx) => {
@@ -1078,6 +1092,7 @@ export default class HerdrChat extends View {
           return;
         }
         if (row?.kind === "files") { openDiff(row, target()?.address); return; }
+        if (row?.kind === "compact") { if (row.summary) { this.reader.session.open[key] = !this.reader.session.open[key]; cx.notify(); } return; }
         if (row?.kind === "web") { this.webClick(rows, row, gutter, cx); return; }
         if (row?.kind === "diagram-tools") { this.diagramTool(key, row, this.diagramButtonAt(this.list.pointerX), cx); return; }
         if (row?.kind === "agents-part") { this.agentPartClick(row, cx); return; }

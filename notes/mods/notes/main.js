@@ -9,6 +9,7 @@ import { exec, run, theme, spaces, agents, focused, layout, window, readTextFile
 import * as V from "./vault.js";
 import { openSetup, setupView } from "./setup.js";
 import { SelfUpdate } from "./update.js";
+import { OutputsTab, OUTPUT_KEYS } from "./outputs.js";
 
 const ICON = "mods/notes";
 const TODO = /^(\s*[-*] \[)([ xX])(\] ?)(.*)$/;
@@ -33,7 +34,7 @@ function paste(text, cx) {
     if (old !== undefined && cx.read_from_clipboard() === text) cx.write_to_clipboard(old);
   });
 }
-const SCOPES = ["feature", "repo", "vault"];
+const SCOPES = ["feature", "repo", "vault", "outputs"];
 
 const KEYS = {
   note: [
@@ -42,10 +43,11 @@ const KEYS = {
     { caps: ["y"], label: "copy [[link]]" }, { caps: ["o"], label: "open in Obsidian" },
     { caps: ["R"], label: "rename (updates links)" }, { caps: ["D"], label: "delete" },
   ],
+  outputs: OUTPUT_KEYS,
   list: [{ caps: ["enter"], label: "open" }, { caps: ["e"], label: "edit" }, { caps: ["R"], label: "rename" }, { caps: ["D"], label: "delete" }],
   everywhere: [
     { caps: ["f"], label: "find note" }, { caps: ["/"], label: "search text" }, { caps: ["n"], label: "new note" },
-    { caps: ["1", "2", "3"], label: "feature / repo / vault" }, { caps: ["]", "["], label: "next / prev tab" }, { caps: ["j", "k"], label: "move" },
+    { caps: ["1", "2", "3", "4"], label: "feature / repo / vault / outputs" }, { caps: ["]", "["], label: "next / prev tab" }, { caps: ["j", "k"], label: "move" },
     { caps: ["<", ">"], label: "first / last" }, { caps: ["q"], label: "close the panel" },
   ],
 };
@@ -106,6 +108,7 @@ export default class Notes extends View {
     this.find = null; // { mode: "name" | "text", state, results }
     this.writes = Promise.resolve();
     this.setup = null;
+    this.outs = new OutputsTab(this);
     this.selfUpdate = new SelfUpdate("notes", "Notes panel"); this.selfUpdate.start(cx);
     if (checking()) return;
     cx.spawn(async cx => this.start(cx));
@@ -125,13 +128,14 @@ export default class Notes extends View {
     });
     cx.timer.every(2500, cx => { cx.spawn(async cx => { if (await this.poll()) cx.notify(); }); });
     cx.timer.every(300, cx => {
+      if (this.scope === "outputs") this.outs.thumbLoop(cx);
       const k = this.keyboard();
       if (k !== this.sharedKeys) { this.sharedKeys = k; setShared("notes.hasKeys", k); }
       if (k !== this.hadKeys) { this.hadKeys = k; cx.notify(); }
     });
   }
 
-  keyboard() { return this.handle.is_focused() || Boolean(this.input || this.menu || this.find || this.setup); }
+  keyboard() { return this.handle.is_focused() || Boolean(this.input || this.menu || this.find || this.setup || this.outs?.search); }
 
   // Loads the settings and the vault; the setup screen until it was finished once (or the vault is gone).
   async start(cx) {
@@ -193,6 +197,7 @@ export default class Notes extends View {
   async reload() {
     if (!this.cfg) return;
     this.notes = await V.listNotes(this.cfg);
+    if (this.scope === "outputs") await this.outs.load();
     if (this.note && !this.pending) await this.load(this.note.rel, true);
     // The feature section waiting for this branch's note: it may just have been made (an agent, Send to Notes).
     else if (!this.note && this.scope === "feature" && !this.pending) await this.openFeature(false);
@@ -250,6 +255,8 @@ export default class Notes extends View {
     try { localStorage.setItem("scope", scope); } catch {}
     if (scope === "feature") cx.spawn(async cx => { await this.openFeature(false); cx.notify(); });
     else this.note = null;
+    if (scope === "outputs") cx.spawn(async cx => { await this.outs.load(); cx.notify(); });
+    else this.outs.search = null;
     this.handle.focus();
     cx.notify();
   }
@@ -402,9 +409,13 @@ export default class Notes extends View {
   // Where agent-chat shows agents (its Chat/Terminal stack), the text goes through its inbox, so it lands in the chat
   // box when the agent shows as a chat (a paste would go to the hidden terminal); if nothing takes it, it is pasted.
   send(rel, cx) {
+    if (!rel) return;
+    this.sendText(`My note "${V.nameOf(rel)}" is at ${V.abs(this.cfg, rel)} (Obsidian vault ${this.cfg.root}; [[links]] are other notes there). `, cx);
+  }
+
+  sendText(text, cx) {
     const a = this.agent();
-    if (!a || !rel) return this.flash("No agent to send to: click into one first");
-    const text = `My note "${V.nameOf(rel)}" is at ${V.abs(this.cfg, rel)} (Obsidian vault ${this.cfg.root}; [[links]] are other notes there). `;
+    if (!a) return this.flash("No agent to send to: click into one first");
     run("pane.focus", { terminal: a.address });
     this.flash(`Sent to ${a.program?.name ?? a.title}`);
     if (!chatShown()) return paste(text, cx);
@@ -516,10 +527,14 @@ export default class Notes extends View {
       else { const it = k === "enter" || k === "space" ? m.items[m.sel] : m.items.find(i => i.key === k); if (it) { this.menu = null; it.run(cx); } }
       cx.notify(); return true;
     }
+    if (this.scope === "outputs" && !this.note && (Boolean(this.outs.search) || !["?", "q", "1", "2", "3", "4", "]", "[", "tab", "n"].includes(k))) {
+      if (this.outs.press(k, cx)) { cx.notify(); return true; }
+      if (this.outs.search) return false;
+    }
     switch (k) {
       case "?": this.keysOpen = true; cx.notify(); return true;
       case "q": closePanel("notes"); return true;
-      case "1": case "2": case "3": this.setScope(SCOPES[+k - 1], cx); return true;
+      case "1": case "2": case "3": case "4": this.setScope(SCOPES[+k - 1], cx); return true;
       case "]": case "[": case "tab": {
         const i = SCOPES.indexOf(this.scope), step = k === "[" ? -1 : 1;
         this.setScope(SCOPES[(i + step + SCOPES.length) % SCOPES.length], cx); return true;
@@ -602,7 +617,7 @@ export default class Notes extends View {
   }
 
   scopeTabs(t) {
-    const label = { feature: "Feature", repo: this.ctx ? this.ctx.repo : "Repo", vault: "Vault" };
+    const label = { feature: "Feature", repo: this.ctx ? this.ctx.repo : "Repo", vault: "Vault", outputs: "Outputs" };
     return h_flex().h(34).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border)
       .children(SCOPES.map((s, i) => {
         const on = this.scope === s;
@@ -668,6 +683,8 @@ export default class Notes extends View {
     children.push(div().px(12).py(8).text_size(13).child(TextView.markdown(`md-${n.rel}`, renderable(n))
       .on_link_click((url, cx) => {
         if (url.startsWith(LINK)) return this.follow(decodeURIComponent(url.slice(LINK.length)), cx);
+        // A link to a file next to the note (an output: outputs/<branch>/page.html) opens in its app.
+        if (!/^[a-z][\w+.-]*:/i.test(url)) return V.openUrl(V.abs(this.cfg, `${V.dirOf(n.rel)}/${decodeURIComponent(url.replace(/^\.\//, "").replace(/#.*$/, ""))}`));
         V.openUrl(url);
       })));
     const T = n.todos.length;
@@ -740,6 +757,7 @@ export default class Notes extends View {
       .child(keybar(t, { id: "notes", chips: this.chips(), flash: this.flashMsg, width: this.size?.width, onKeys: () => {} }));
     const body = this.error ? v_flex().flex_1().p(16).text_color(t.blocked).child(this.error)
       : this.note ? this.noteView(t)
+      : this.scope === "outputs" && !this.find ? this.outs.render(t)
       : this.scope === "feature" && !this.find ? this.featureEmpty(t)
       : this.listView(t);
     return v_flex().id("notes").relative().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background)
@@ -757,7 +775,7 @@ export default class Notes extends View {
       .when(this.input?.kind === "prompt", el => el.child(this.promptView(t)))
       .when(Boolean(this.menu), el => el.child(this.menuView(t)))
       .when(Boolean(this.keysOpen), el => el.child(keysCard(t, { id: "notes", title: "Notes: all keys", onClose: cx => { this.keysOpen = false; cx.notify(); }, groups: [
-        { title: "In a note", chips: KEYS.note }, { title: "In a list", chips: KEYS.list }, { title: "Everywhere", chips: KEYS.everywhere }] })));
+        { title: "In a note", chips: KEYS.note }, { title: "In a list", chips: KEYS.list }, { title: "Outputs", chips: KEYS.outputs }, { title: "Everywhere", chips: KEYS.everywhere }] })));
   }
 
   chips() {
@@ -766,6 +784,7 @@ export default class Notes extends View {
     if (this.input) return [{ caps: ["enter"], label: "save" }, { caps: ["escape"], label: "stop" }];
     if (this.menu) return [{ caps: ["y"], label: "confirm" }, { caps: ["n"], label: "cancel" }];
     if (this.note) return KEYS.note;
+    if (this.scope === "outputs") return this.outs.search ? this.outs.chips() : [...this.outs.chips(), ...KEYS.everywhere.filter(c => c.caps[0] !== "f" && c.caps[0] !== "/")];
     if (this.scope === "feature") return [{ caps: ["enter"], label: "create note" }, ...KEYS.everywhere];
     return [...KEYS.list, ...KEYS.everywhere];
   }

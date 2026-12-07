@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Outputs: the files agents make for you (HTML pages, PDFs, images), kept per branch next to its feature note.
+
+    outputs dir                      print (and make) this branch's outputs folder: write files for the user there
+    outputs add <file> ["Title"]     list a file and link it in the branch's feature note (again: moves it to the top)
+    outputs ls [--all]               this branch's outputs (or every repo's), newest first
+    outputs rm <file>                take a file off the list and out of the note (the file stays)
+    outputs mv <file|folder>         move a file or folder made elsewhere (/tmp…) into this branch's outputs folder
+    outputs hook                     Claude Code's PostToolUse hook: lists the pages its Write tool makes
+    outputs --setup on|off           the agents' rule (CLAUDE.md), the hook and ~/.local/bin/outputs
+    outputs --status                 on or off
+
+--repo <name> --branch <name> pick the branch; otherwise it's the checkout this runs in. Files live in
+<vault>/<folder>/<repo>/outputs/<branch>/, the feature note is <vault>/<folder>/<repo>/<branch>.md (Herdr's Notes
+panel, Outputs tab). The list is <vault>/<folder>/.outputs.jsonl, one event per line. Nothing leaves this machine.
+"""
+import datetime, html, json, os, re, shutil, subprocess, sys, time, urllib.parse
+
+SELF = os.path.realpath(__file__)
+HOME = os.path.expanduser("~")
+EXT = re.compile(r"\.(html?|pdf|svg|png|jpe?g|gif|webp|csv|xlsx|docx|pptx)$", re.I)
+MARK, END = "<!-- herdr:outputs -->", "<!-- /herdr:outputs -->"
+RULE = f"""{MARK}
+## Outputs (Herdr Notes)
+
+Files you make for the user to look at (HTML pages for UX mockups, research or reports, PDFs,
+charts, screenshots) go in this branch's outputs folder in the Obsidian vault, never /tmp or a
+scratchpad: run `outputs dir` from inside the repo and write them there (a subfolder per piece
+of work is fine). They show in Herdr's Notes panel (Outputs tab) and are linked from the branch's
+feature note. Claude Code's Write tool lists them by itself; for a file made another way (a
+script, a screenshot, an export) run `outputs add <file> "<Title>"`. Give each HTML page a
+<title> that says what it is. Not for source files, build artifacts or scratch only you read.
+{END}
+"""
+
+
+def fail(msg, code=2):
+    print(f"outputs: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load(path):
+    try:
+        with open(os.path.expanduser(path)) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def claude_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+
+
+# ---- The vault ---------------------------------------------------------------------------------------------------
+
+def vault():
+    own = load("~/.config/herdr-app/notes.json") or {}
+    root = os.path.expanduser(own["vault"]) if own.get("vault") else None
+    if not root:
+        reg = load("~/Library/Application Support/obsidian/obsidian.json") or load("~/.config/obsidian/obsidian.json") or {}
+        vaults = [v for v in (reg.get("vaults") or {}).values() if isinstance(v.get("path"), str)]
+        pick = next((v for v in vaults if v.get("open")), None) or max(vaults, key=lambda v: v.get("ts", 0), default=None)
+        root = pick and pick["path"]
+    if not root or not os.path.isdir(root):
+        return None, None
+    return os.path.realpath(root), str(own.get("folder", "Herdr")).strip("/")
+
+
+ROOT, FOLDER = vault()
+BASE = os.path.join(ROOT, FOLDER) if ROOT else None
+INDEX = os.path.join(BASE, ".outputs.jsonl") if BASE else None
+slug = lambda s: re.sub(r"^-+|-+$", "", re.sub(r"[\\/:]+", "-", s))
+
+
+def git_ctx(cwd):
+    try:
+        out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--abbrev-ref", "HEAD"],
+                             cwd=cwd, capture_output=True, text=True, check=True, timeout=10).stdout.split("\n")
+    except Exception:
+        return None
+    repo = re.sub(r"/\.git/?$|\.git$", "", out[0].strip()).rstrip("/").split("/")[-1]
+    branch = out[1].strip()
+    return {"repo": repo, "branch": branch} if repo and branch and branch != "HEAD" else None
+
+
+def ctx_of_path(p):
+    """The repo and branch a file inside some outputs folder belongs to (from its path)."""
+    if not BASE or not p.startswith(BASE + "/"):
+        return None
+    parts = p[len(BASE) + 1:].split("/")
+    if len(parts) >= 4 and parts[1] == "outputs":
+        return {"repo": parts[0], "branch": parts[2], "slugged": True}
+    return None
+
+
+def out_dir(ctx):
+    if not ctx:
+        return os.path.join(BASE, "_outputs", datetime.date.today().strftime("%Y-%m"))
+    return os.path.join(BASE, slug(ctx["repo"]), "outputs", slug(ctx["branch"]))
+
+
+def rel(p):
+    return p[len(ROOT) + 1:] if ROOT and p.startswith(ROOT + "/") else p
+
+
+def absolute(p):
+    return p if p.startswith("/") else os.path.join(ROOT, p)
+
+
+# ---- The list ----------------------------------------------------------------------------------------------------
+
+def entries(removed=None):
+    """The listed files, newest first: the last event per path wins; removed ones are gone (their paths go in `removed`)."""
+    last = {}
+    try:
+        with open(INDEX) as f:
+            for n, line in enumerate(f):
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("path"):
+                    e["_n"] = n
+                    last[e["path"]] = e
+    except FileNotFoundError:
+        pass
+    if removed is not None:
+        removed.update(absolute(p) for p, e in last.items() if e.get("op") == "rm")
+    live = [e for e in last.values() if e.get("op") != "rm"]
+    live.sort(key=lambda e: (e.get("at", 0), e.pop("_n")), reverse=True)
+    return live
+
+
+def record(e):
+    os.makedirs(BASE, exist_ok=True)
+    with open(INDEX, "a") as f:
+        f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    # Keep it small: rewrite with only the live entries once it grows.
+    if os.path.getsize(INDEX) > 2_000_000:
+        live = list(reversed(entries()))
+        tmp = INDEX + f".{os.getpid()}"
+        with open(tmp, "w") as f:
+            for x in live:
+                f.write(json.dumps(x, ensure_ascii=False) + "\n")
+        os.replace(tmp, INDEX)
+
+
+def page_title(p):
+    if not re.search(r"\.html?$", p, re.I):
+        return ""
+    try:
+        with open(p, errors="replace") as f:
+            head = f.read(40000)
+    except OSError:
+        return ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", head, re.I | re.S)
+    return re.sub(r"\s+", " ", html.unescape(m.group(1))).strip()[:120] if m else ""
+
+
+def nice(p):
+    stem = re.sub(r"\.[^.]+$", "", os.path.basename(p))
+    if stem.lower() == "index":
+        stem = os.path.basename(os.path.dirname(p)) or stem
+    return re.sub(r"[-_]+", " ", stem).strip().capitalize() or os.path.basename(p)
+
+
+# ---- The feature note --------------------------------------------------------------------------------------------
+
+def note_path(ctx):
+    return os.path.join(BASE, slug(ctx["repo"]), slug(ctx["branch"]) + ".md")
+
+
+def ensure_note(ctx):
+    """Makes the repo's note and the branch's feature note when missing (as the Notes panel would)."""
+    repo, branch = ctx["repo"], ctx["branch"]
+    repo_dir = os.path.join(BASE, slug(repo))
+    repo_note, note = os.path.join(repo_dir, slug(repo) + ".md"), note_path(ctx)
+    if os.path.exists(note):
+        return note
+    if ctx.get("slugged"):  # only the folder names are known: don't invent a note for a branch we can't name
+        return None
+    os.makedirs(repo_dir, exist_ok=True)
+    if not os.path.exists(repo_note):
+        with open(repo_note, "w") as f:
+            f.write(f"---\ntags: [repo]\nrepo: {repo}\n---\n# {repo}\n\nWhat this repo is, how it's run, decisions that outlive a branch.\n\n## Features\n\n")
+    with open(note, "w") as f:
+        f.write(f"---\ntags: [feature]\nrepo: {repo}\nbranch: {branch}\nstatus: active\ncreated: {datetime.date.today().isoformat()}\n---\n"
+                f"# {branch}\n\nRepo: [[{slug(repo)}]]\n\n## Todos\n\n## Outputs\n\n## Notes\n\n## Log\n")
+    with open(repo_note) as f:
+        text = f.read()
+    if f"[[{slug(branch)}]]" not in text:
+        lines = text.rstrip("\n").split("\n")
+        i = next((n for n, l in enumerate(lines) if re.match(r"^##\s+Features", l, re.I)), None)
+        if i is None:
+            lines += ["", f"- [[{slug(branch)}]]"]
+        else:
+            j = i + 1
+            while j < len(lines) and not re.match(r"^#{1,2}\s", lines[j]):
+                j += 1
+            while j > i + 1 and not lines[j - 1].strip():
+                j -= 1
+            lines[j:j] = ([""] if j == i + 1 else []) + [f"- [[{slug(branch)}]]"]
+        with open(repo_note, "w") as f:
+            f.write("\n".join(lines) + "\n")
+    return note
+
+
+def link_of(note, p):
+    """How the note links to a file: relative inside the vault (Obsidian and the panel open it), file:// outside."""
+    if p.startswith(ROOT + "/"):
+        return urllib.parse.quote(os.path.relpath(p, os.path.dirname(note)), safe="/")
+    return "file://" + urllib.parse.quote(p, safe="/")
+
+
+def edit_note(note, fn):
+    try:
+        with open(note) as f:
+            before = f.read()
+    except OSError:
+        return
+    after = fn(before)
+    if after != before:
+        tmp = note + f".outputs.{os.getpid()}"
+        with open(tmp, "w") as f:
+            f.write(after)
+        os.replace(tmp, note)
+
+
+def link_in_note(ctx, p, title):
+    note = ensure_note(ctx) if ctx else None
+    if not note:
+        return None
+    target = link_of(note, p)
+    label = title.replace("[", "(").replace("]", ")")
+    line = f"- [{label}]({target}) · {datetime.date.today().isoformat()}"
+
+    def add(text):
+        if f"]({target})" in text:  # already linked: keep its line, with this title
+            return re.sub(rf"^(\s*[-*] )\[[^\]\n]*\]\({re.escape(target)}\)", lambda m: f"{m.group(1)}[{label}]({target})", text, flags=re.M)
+        lines = text.rstrip("\n").split("\n")
+        i = next((n for n, l in enumerate(lines) if re.match(r"^##\s+Outputs\s*$", l, re.I)), None)
+        if i is None:  # a new section goes after the todos: before Notes, else before Log, else at the end
+            heads = {l.strip().lower(): n for n, l in enumerate(lines) if re.match(r"^##\s", l)}
+            at = heads.get("## notes", heads.get("## log", len(lines)))
+            block = ["## Outputs", "", line, ""]
+            if at == len(lines):
+                block = [""] + block[:-1]
+            lines[at:at] = block
+        else:
+            j = i + 1
+            while j < len(lines) and not re.match(r"^#{1,2}\s", lines[j]):
+                j += 1
+            while j > i + 1 and not lines[j - 1].strip():
+                j -= 1
+            lines[j:j] = ([""] if j == i + 1 else []) + [line]
+        return "\n".join(lines) + "\n"
+
+    edit_note(note, add)
+    return note
+
+
+def unlink_in_note(ctx, p):
+    note = note_path(ctx) if ctx else None
+    if note and os.path.exists(note):
+        target = link_of(note, p)
+        edit_note(note, lambda t: "".join(l for l in t.splitlines(True) if f"]({target})" not in l))
+
+
+def relink_in_note(ctx, old, new):
+    note = note_path(ctx) if ctx else None
+    if note and os.path.exists(note):
+        a, b = link_of(note, old), link_of(note, new)
+        edit_note(note, lambda t: t.replace(f"]({a})", f"]({b})"))
+
+
+# ---- Commands ----------------------------------------------------------------------------------------------------
+
+def who():
+    if os.environ.get("OUTPUTS_WHO"):
+        return os.environ["OUTPUTS_WHO"]
+    if os.environ.get("CLAUDECODE"):
+        return "Claude Code"
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_HOME"):
+        return "Codex"
+    return "Agent"
+
+
+def put(p, title, ctx, by):
+    """Lists `p` (absolute) for `ctx`; a title given wins, else the page's own, else the one it had."""
+    old = next((e for e in entries() if e["path"] == rel(p)), None)
+    title = (title or "").strip() or page_title(p) or (old or {}).get("title") or nice(p)
+    at = ctx_of_path(p)  # a file in an outputs folder belongs to that folder's branch; a given one adds its real name
+    if at and not (ctx and slug(ctx["repo"]) == at["repo"] and slug(ctx["branch"]) == at["branch"]):
+        ctx = at
+    record({"at": int(time.time()), "op": "add", "path": rel(p), "title": title,
+            "repo": slug(ctx["repo"]) if ctx else None, "branch": slug(ctx["branch"]) if ctx else None,
+            "branchName": ctx["branch"] if ctx and not ctx.get("slugged") else (old or {}).get("branchName"), "who": by})
+    return link_in_note(ctx, p, title)
+
+
+def drop(p, by):
+    e = next((e for e in entries() if e["path"] == rel(p)), None)
+    if not e:
+        return False
+    record({"at": int(time.time()), "op": "rm", "path": e["path"], "who": by})
+    if e.get("repo") and e.get("branch"):
+        unlink_in_note({"repo": e["repo"], "branch": e["branch"], "slugged": True}, p)
+    return True
+
+
+def move(src, ctx, by):
+    """Moves a file or folder into the branch's outputs folder; listed files in it follow, with their note links."""
+    dest_dir = out_dir(ctx)
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.basename(src.rstrip("/")))
+    if os.path.exists(dest):
+        fail(f"{dest} already exists")
+    shutil.move(src, dest)
+    listed = {e["path"]: e for e in entries()}
+    moved = []
+    for old_rel, e in listed.items():
+        old = absolute(old_rel)
+        if old == src or old.startswith(src.rstrip("/") + "/"):
+            new = dest + old[len(src.rstrip("/")):]
+            record({"at": int(time.time()), "op": "rm", "path": old_rel, "who": by})
+            if e.get("repo") and e.get("branch"):
+                relink_in_note({"repo": e["repo"], "branch": e["branch"], "slugged": True}, old, new)
+            record({**e, "at": int(time.time()), "path": rel(new), "repo": slug(ctx["repo"]) if ctx else None,
+                    "branch": slug(ctx["branch"]) if ctx else None, "branchName": ctx["branch"] if ctx else None})
+            moved.append(new)
+    if os.path.isfile(dest) and dest not in moved and EXT.search(dest):
+        put(dest, "", ctx, by)
+    return dest
+
+
+EXCLUDE = re.compile(r"/(node_modules|\.git|vendor|dist|build|coverage|playwright-report|\.next|test-results)/")
+
+
+def hook():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return
+    if data.get("tool_name") != "Write" or not BASE:
+        return
+    p = (data.get("tool_input") or {}).get("file_path") or ""
+    if not p or not EXT.search(p):
+        return
+    cwd = data.get("cwd") or os.getcwd()
+    p = os.path.realpath(os.path.join(cwd, p))
+    if not os.path.isfile(p):
+        return
+    inside = ctx_of_path(p)
+    if inside or (BASE and p.startswith(BASE + "/_outputs/")):
+        put(p, "", inside, "Claude Code")
+        return
+    if EXCLUDE.search(p) or p.startswith(BASE + "/") or any(p.startswith(os.path.join(HOME, d) + "/") for d in (".claude", ".config", "Library")):
+        return
+    # A page inside a checkout is part of the app (a template, a fixture), not something made for the user.
+    try:
+        if subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=os.path.dirname(p), capture_output=True, timeout=5).returncode == 0:
+            return
+    except Exception:
+        pass
+    ctx = git_ctx(cwd)
+    put(p, "", ctx, "Claude Code")
+    where = out_dir(ctx)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+        f"Herdr Outputs listed {p}. Files made for the user belong in this branch's outputs folder in the vault, {where} "
+        f"(`outputs dir`), not here: write the next ones there, and `outputs mv <file or its folder>` moves work already made."}}))
+
+
+def as_json():
+    """Everything for the Notes panel: listed files, plus files dropped into an outputs folder by hand."""
+    out, seen = [], set()
+    for e in entries(seen):
+        p = absolute(e["path"])
+        seen.add(p)
+        ex = os.path.exists(p)
+        out.append({**e, "path": p, "exists": ex, "mtime": int(os.path.getmtime(p)) if ex else 0, "inVault": p.startswith(ROOT + "/")})
+    for top in [os.path.join(BASE, d, "outputs") for d in sorted(os.listdir(BASE)) if not d.startswith(".")] if os.path.isdir(BASE) else []:
+        for dirpath, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in files:
+                p = os.path.join(dirpath, name)
+                # Only files at the top of a branch's folder: pages deeper in are an agent's parts unless listed.
+                if p in seen or not re.search(r"\.(html?|pdf)$", name, re.I) or len(os.path.relpath(p, top).split("/")) != 2:
+                    continue
+                c = ctx_of_path(p) or {}
+                out.append({"at": int(os.path.getmtime(p)), "op": "add", "path": p, "title": page_title(p) or nice(p),
+                            "repo": c.get("repo"), "branch": c.get("branch"), "who": "", "exists": True, "mtime": int(os.path.getmtime(p)),
+                            "inVault": True, "unlisted": True})
+    out.sort(key=lambda e: e.get("at", 0), reverse=True)
+    print(json.dumps({"base": BASE, "root": ROOT, "entries": out}, ensure_ascii=False))
+
+
+def setup(on):
+    # The rule in CLAUDE.md, between markers so it can be taken out again.
+    md = os.path.join(claude_dir(), "CLAUDE.md")
+    text = open(md).read() if os.path.exists(md) else ""
+    text = re.sub(rf"\n*{re.escape(MARK)}.*?{re.escape(END)}\n?", "\n", text, flags=re.S).strip("\n")
+    if on:
+        text = (text + "\n\n" if text else "") + RULE
+    elif text:
+        text += "\n"
+    if text:
+        os.makedirs(os.path.dirname(md), exist_ok=True)
+        with open(md, "w") as f:
+            f.write(text)
+    elif os.path.exists(md):
+        os.remove(md)
+    # The hook in settings.json.
+    sp = os.path.join(claude_dir(), "settings.json")
+    s = load(sp) or {}
+    cmd = f'python3 "{SELF}" hook'
+    hooks = s.setdefault("hooks", {})
+    post = [dict(h, hooks=[x for x in h.get("hooks", []) if "notes/outputs" not in (x.get("command") or "")]) for h in hooks.get("PostToolUse", [])]
+    post = [h for h in post if h["hooks"]]
+    if on:
+        post.append({"matcher": "Write", "hooks": [{"type": "command", "command": cmd, "timeout": 15}]})
+    if post:
+        hooks["PostToolUse"] = post
+    else:
+        hooks.pop("PostToolUse", None)
+    if not hooks:
+        s.pop("hooks", None)
+    tmp = sp + f".outputs.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(s, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, sp)
+    # The command, as a link to this file so updates of the Notes mod reach it.
+    w = os.path.join(HOME, ".local/bin/outputs")
+    ours = os.path.islink(w) and os.path.realpath(w) == SELF
+    if on and not os.path.lexists(w):
+        os.makedirs(os.path.dirname(w), exist_ok=True)
+        os.symlink(SELF, w)
+    elif on and not ours:
+        print(f"{w} is another program: left as it is", file=sys.stderr)
+    elif not on and ours:
+        os.remove(w)
+
+
+def status():
+    md = os.path.join(claude_dir(), "CLAUDE.md")
+    try:
+        return "on" if MARK in open(md).read() else "off"
+    except OSError:
+        return "off"
+
+
+def main(argv):
+    opts, args = {}, []
+    it = iter(argv)
+    for a in it:
+        if a in ("--repo", "--branch", "--title"):
+            opts[a[2:]] = next(it, "")
+        else:
+            args.append(a)
+    if args[:1] == ["--setup"]:
+        if len(args) < 2 or args[1] not in ("on", "off"):
+            fail("usage: outputs --setup on|off")
+        return setup(args[1] == "on")
+    if args[:1] == ["--status"]:
+        return print(status())
+    if args[:1] == ["json"]:
+        return as_json() if BASE else print(json.dumps({"base": None, "entries": []}))
+    if args[:1] == ["hook"]:
+        try:
+            hook()
+        except Exception as e:  # a hook never blocks the agent
+            print(f"outputs hook: {e}", file=sys.stderr)
+        return
+    if not BASE:
+        fail("no Obsidian vault found (set one up in Herdr's Notes panel)")
+    cmd, rest = (args[0], args[1:]) if args else ("ls", [])
+    ctx = {"repo": opts["repo"], "branch": opts["branch"]} if opts.get("repo") and opts.get("branch") else git_ctx(os.getcwd())
+    by = who()
+    if cmd == "dir":
+        d = out_dir(ctx)
+        os.makedirs(d, exist_ok=True)
+        if ctx:
+            ensure_note(ctx)
+        print(d)
+    elif cmd == "add":
+        if not rest:
+            fail('usage: outputs add <file> ["Title"]')
+        p = os.path.realpath(rest[0])
+        if not os.path.isfile(p):
+            fail(f"no file at {rest[0]}", 1)
+        note = put(p, opts.get("title") or (rest[1] if len(rest) > 1 else ""), ctx, by)
+        print(f"Listed {p}" + (f", linked in {note}" if note else ""))
+    elif cmd == "rm":
+        if not rest:
+            fail("usage: outputs rm <file>")
+        p = os.path.realpath(rest[0])
+        print(f"Taken off the list: {p}" if drop(p, by) else f"Not listed: {p}")
+    elif cmd == "mv":
+        if not rest:
+            fail("usage: outputs mv <file|folder>")
+        src = os.path.realpath(rest[0])
+        if not os.path.exists(src):
+            fail(f"nothing at {rest[0]}", 1)
+        print(f"Moved to {move(src, ctx, by)}")
+    elif cmd in ("ls", "list"):
+        every = "--all" in rest
+        shown = [e for e in entries() if every or (ctx and e.get("repo") == slug(ctx["repo"]) and e.get("branch") == slug(ctx["branch"]))]
+        if not shown:
+            return print("No outputs yet. Write files for the user into `outputs dir`, or `outputs add <file> \"Title\"`.")
+        for e in shown:
+            when = datetime.datetime.fromtimestamp(e.get("at", 0)).strftime("%Y-%m-%d %H:%M")
+            where = f"{e.get('repo')}/{e.get('branchName') or e.get('branch')}  " if every else ""
+            print(f"{when}  {where}{e.get('title')}: {absolute(e['path'])}")
+    else:
+        print(__doc__.strip().split("\n\n")[1])
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

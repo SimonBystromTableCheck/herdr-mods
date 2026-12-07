@@ -24,7 +24,7 @@ then runs `herdr-app check` on each. It's an alternative to `pond`, never a repl
 installed. Installing doesn't switch layouts; pick it in Settings → Look or cycle with ctrl-shift-L
 (`layout.switch --name pond-tree`).
 
-**Version:** 1.2.1 (see Changes at the end; also `"version"` in `layouts/pond-tree.json`, and each
+**Version:** 1.2.2 (see Changes at the end; also `"version"` in `layouts/pond-tree.json`, and each
 mod's own in its `mod.json`).
 
 **Update:** Pond settings (the duck in the footer, or "Pond settings" in the palette) shows the layout
@@ -125,6 +125,10 @@ the `dock`), `pond-agents` (the sidebar draws its figures from `pond-agents.json
 - ctrl-shift-L cycles back to the previous layout, unchanged.
 
 ## Changes
+
+### 1.2.2 (2026-12-07)
+
+- Mods: agent-chat 1.5.0 (compaction UI, calmer subagent cards, render fix), notes 1.2.0 (Outputs tab). Layout file unchanged.
 
 ### 1.2.1 (2026-12-03)
 
