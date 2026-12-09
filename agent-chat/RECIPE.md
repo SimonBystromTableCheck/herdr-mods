@@ -25,7 +25,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/agent-chat". What
    (and `"lone": true` so a single pane gets it too). The ids must be exactly these: the mod switches
    with `layout.select {stack: "chat-view", child}`. On `pond-tree` (this repo) it already is.
 
-**Version:** 1.5.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.6.0 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** tell your Herdr agent "update my herdr mods". It follows `UPDATE.md` from this repo, which
 checks `versions.json` and offers every newer version of the mods and layouts you have from here, with
@@ -87,6 +87,11 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
 - **Images:** drop or paste (Ctrl/Cmd+V with only an image on the clipboard) images or PDFs; a preview
   copy goes to `cache/agent-chat/`, the file is placed beside the terminal with `hc put`, then
   mentioned (`@path`, Claude Code), pasted (Codex) or given as a path (Pi, OpenCode).
+- **Dictation (VoiceInk, macOS):** text VoiceInk pastes into the box gets a mic chip above the box
+  ("Dictated #1 · 9 words ×", in the theme's magenta, `ansi5`): a click selects that text in the box, ×
+  takes it out, and it follows edits around or inside the text until sending. A dictation long enough
+  to fold shows as a "Dictated text" paste card instead. The sent bubble then says "Dictated" (90% or
+  more of it) or "Partly dictated", with the dictated words underlaid.
 - **Skills:** typing the harness's trigger (`/`, `$` or `@`) opens a skill menu from its skill folders
   and the log; ↑/↓ move, Tab accepts, Esc closes.
 - **Compaction divider:** where Claude Code compacted the conversation, a rule with a pill in the
@@ -191,6 +196,13 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
   settings) switches the gauge to a heart and "% left".
 - A 100 ms timer drives the view (cheap checks; reads are rate-limited). Error text renders in place
   as "herdr-chat init/render error" rather than blanking.
+- **Dictation is told apart by the clipboard:** VoiceInk's dictation pastes carry a
+  `com.VoiceInk.PasteSession` pasteboard type (its Copy button doesn't). When inserted text matches the
+  clipboard, `model/voice.js` asks for that type through `osascript` (about 100 ms, before VoiceInk puts
+  the old clipboard back). VoiceInk's "Direct Typing" paste method skips the clipboard, so nothing is
+  marked; pasting a VoiceInk result again while it's still on the clipboard counts as dictated. Chips
+  live in memory (a reload or pulling the terminal's draft drops them); sent messages are remembered by
+  a whitespace-free fingerprint in shared `herdr-chat.sent-voice`.
 - The diagram viewer opens this same mod as a dialog (`props` marks it); keep the folder name `agent-chat`.
 
 ## Done when
@@ -208,6 +220,10 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 - A Codex, Pi or OpenCode tab also shows its conversation.
 
 ## Changes
+
+### 1.6.0 (2026-12-09)
+
+- Dictated text (VoiceInk on macOS) is marked: a mic chip above the box per dictation (click selects it, × removes it), "Dictated text" on a folded dictation's paste card, and "Dictated" / "Partly dictated" under the sent bubble, with the dictated words underlaid.
 
 ### 1.5.0 (2026-12-07)
 

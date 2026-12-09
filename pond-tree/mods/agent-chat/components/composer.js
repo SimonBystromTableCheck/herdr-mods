@@ -8,13 +8,14 @@ import { imageStyle, canMirror, withImages, draftPastes, textOfBox, readBack, vi
 import { savedDraft, storeDraft, keptImages } from "../draft.js";
 import { IMAGE_FILE, DOC_FILE, attachDir, attachName, ATTACH_DIR, keepSent, sentNames, fetchSent, previewName, previewFile, staleSent, dropSent } from "../images.js";
 import { caretOf, lineMove } from "../model/caret.js";
-import { COLUMN, icon, mono } from "../ui/primitives.js";
+import { COLUMN, icon, mono, voiceColor } from "../ui/primitives.js";
 import { SkillMenu } from "./skill-menu.js";
 import { RouteBar } from "./route-bar.js";
 import { askDaemon } from "./session-reader.js";
 import { passKey, passKeys, passAction, bindComposerKeys } from "../keys.js";
 import { skillToken } from "../model/skills.js";
 import { foldable, tokenFor, inserted, isClip, referenced, expand, tokenAt, lineCount, recordSent } from "../model/pastes.js";
+import { clipIsDictation, shiftRanges, recordVoice } from "../model/voice.js";
 
 const DRAFT_PAUSE = 400;
 // Text other mods hand an agent (see takeInbox), and how long a hand-off waits for the view to settle first.
@@ -55,6 +56,9 @@ export class Composer {
     this.attachments = []; this.drafts = new Map();
     // Long pastes folded to "[Pasted text #n +k lines]" in the box, per session (number → text), and the box's last value.
     this.pastesBy = new Map(); this.lastValue = "";
+    // Dictated text (VoiceInk), per session: { ranges: [{ id, start, end, pending }] in the box, pastes: folded paste
+    // numbers that were dictated, next: the next range's number }.
+    this.voiceBy = new Map();
     this.mirror = null; this.mirrorChain = Promise.resolve();
     // The agent's suggested next prompt (its own box's dim hint), per session: shown while the box is empty.
     this.hint = ""; this.hintKey = ""; this.hintToken = 0; this.wasWorking = false;
@@ -71,6 +75,79 @@ export class Composer {
     let m = this.pastesBy.get(k);
     if (!m) this.pastesBy.set(k, m = new Map());
     return m;
+  }
+
+  /** Session `key`'s dictated text. */
+  voice(key = this.host.key) {
+    const k = key ?? "";
+    let v = this.voiceBy.get(k);
+    if (!v) this.voiceBy.set(k, v = { ranges: [], pastes: new Set(), next: 1 });
+    return v;
+  }
+
+  /** The box's text changed from `prev` to `next`: the dictated ranges follow it. */
+  moveVoice(prev, next) {
+    const v = this.voice();
+    v.ranges = shiftRanges(v.ranges, prev, next);
+  }
+
+  /**
+   * Text that matches the clipboard just landed in the box: asks the clipboard whether VoiceInk put it there (its
+   * dictation pastes carry their own type; VoiceInk puts the old clipboard back no sooner than 250 ms later, and the
+   * check takes about 100). `range` is the span in the box, or `paste` the number it was folded to.
+   */
+  checkDictation(cx, { range = null, paste = null }) {
+    const key = this.host.key, v = this.voice(key);
+    const id = range ? v.next++ : 0;
+    if (range) v.ranges.push({ id, start: range.start, end: range.end, pending: true });
+    cx.spawn(async cx => {
+      const yes = await clipIsDictation();
+      const w = this.voice(key);
+      if (range) {
+        if (yes) w.ranges = w.ranges.map(r => (r.id === id ? { ...r, pending: false } : r));
+        else w.ranges = w.ranges.filter(r => r.id !== id);
+      } else if (yes) w.pastes.add(paste);
+      if (yes) cx.notify();
+    });
+  }
+
+  /** The dictated spans in the box now, in order: { id, start, end, text }. */
+  dictations() {
+    const value = this.input.value();
+    return this.voice().ranges.filter(r => !r.pending && r.end <= value.length)
+      .sort((a, b) => a.start - b.start).map(r => ({ ...r, text: value.slice(r.start, r.end) }));
+  }
+
+  /** A dictation chip's ×: its text leaves the box (and a space after it). */
+  dropDictation(id, cx) {
+    const r = this.voice().ranges.find(x => x.id === id), v = this.input.value();
+    if (r) {
+      const end = v[r.end] === " " ? r.end + 1 : r.end, value = v.slice(0, r.start) + v.slice(end);
+      this.voice().ranges = shiftRanges(this.voice().ranges.filter(x => x.id !== id), v, value);
+      this.lastValue = value;
+      this.input.set_value(value);
+      this.input.set_selected_range({ start: r.start, end: r.start });
+    }
+    this.keepDraft(cx);
+    cx.notify();
+  }
+
+  /** A dictation chip clicked: its text is selected in the box. */
+  selectDictation(id) {
+    const r = this.voice().ranges.find(x => x.id === id);
+    if (!r) return;
+    this.input.focus();
+    this.input.set_selected_range({ start: r.start, end: r.end });
+  }
+
+  /** The dictated parts of the box's `raw` text, as sent (folded pastes put back). */
+  dictatedPieces(raw, key = this.host.key) {
+    const v = this.voice(key), m = this.pastes(key), out = [];
+    const ranges = v.ranges.filter(r => !r.pending && r.end <= raw.length).sort((a, b) => a.start - b.start);
+    const marks = [...ranges.map(r => ({ at: r.start, text: this.expandPastes(raw.slice(r.start, r.end), key) }))];
+    for (const n of v.pastes) { const at = tokenAt(raw, n); if (at && m.has(n)) marks.push({ at: at.start, text: m.get(n) }); }
+    for (const x of marks.sort((a, b) => a.at - b.at)) if (x.text.trim()) out.push(x.text);
+    return out;
   }
 
   /** `text` (the box's, by default) with its folded pastes put back: what's actually sent. */
@@ -93,17 +170,22 @@ export class Composer {
   foldPaste(cx) {
     const prev = this.lastValue ?? "", next = this.input.value();
     this.lastValue = next;
+    this.moveVoice(prev, next);
     const ins = inserted(prev, next);
-    if (!ins || !foldable(ins.text)) return;
+    // A typed character never needs the clipboard; a paste (or a dictation, which arrives as one) inserts more.
+    if (!ins || ins.text.length < 2 || !ins.text.trim()) return;
     let clip;
     try { clip = cx.read_from_clipboard(); } catch { return; }
     if (!isClip(ins.text, clip)) return;
+    if (!foldable(ins.text)) { this.checkDictation(cx, { range: ins }); return; }
     const m = this.pastes(), n = Math.max(0, ...m.keys()) + 1;
     m.set(n, ins.text.replace(/\r\n?/g, "\n"));
     const token = tokenFor(n, ins.text), value = next.slice(0, ins.start) + token + next.slice(ins.end);
+    this.moveVoice(next, value);
     this.lastValue = value;
     this.input.set_value(value);
     this.input.set_selected_range({ start: ins.start + token.length, end: ins.start + token.length });
+    this.checkDictation(cx, { paste: n });
   }
 
   /** A folded paste's chip clicked: its text goes back into the box in place of its token. */
@@ -111,6 +193,9 @@ export class Composer {
     const v = this.input.value(), at = tokenAt(v, n), text = this.pastes().get(n);
     if (!at || text == null) return;
     const value = v.slice(0, at.start) + text + v.slice(at.end);
+    this.moveVoice(v, value);
+    const voice = this.voice();
+    if (voice.pastes.delete(n)) voice.ranges.push({ id: voice.next++, start: at.start, end: at.start + text.length, pending: false });
     this.lastValue = value;
     this.input.set_value(value);
     this.input.set_selected_range({ start: at.start + text.length, end: at.start + text.length });
@@ -125,10 +210,12 @@ export class Composer {
     const v = this.input.value(), at = tokenAt(v, n);
     if (at) {
       const end = v[at.end] === " " ? at.end + 1 : at.end, value = v.slice(0, at.start) + v.slice(end);
+      this.moveVoice(v, value);
       this.lastValue = value;
       this.input.set_value(value);
     }
     this.pastes().delete(n);
+    this.voice().pastes.delete(n);
     this.keepDraft(cx);
     cx.notify();
   }
@@ -239,7 +326,7 @@ export class Composer {
       const dropped = this.attachments.filter(a => m?.images.includes(a) && !kept.includes(a));
       this.forget(dropped);
       this.attachments = [...new Set([...kept, ...this.attachments.filter(a => !m?.images.includes(a))])];
-      if (text !== this.expandPastes()) { this.lastValue = text; this.input.set_value(text); }
+      if (text !== this.expandPastes()) { this.voice().ranges = []; this.lastValue = text; this.input.set_value(text); }
       const sig = `${text}\u0000${this.attachments.map(a => a.file).join("|")}`;
       this.mirror = { ...(m ?? { session, images: [], paths: [], pasted: "", textBox: "" }), session, sig, box, foreign: false };
       this.keepDraft(cx);
@@ -459,13 +546,15 @@ export class Composer {
     const first = text.split("\n").map(l => l.trim()).find(Boolean) ?? "";
     const shown = text.split("\n").slice(0, 12).join("\n");
     const preview = `${shown.length > 900 ? `${shown.slice(0, 900)}…` : shown}${lines > 12 ? `\n… ${lines - 12} more lines` : ""}\n\nClick to put it back in the box`;
+    const voiced = this.voice().pastes.has(n);
     return v_flex().id(`paste-${n}`).relative().w(176).h(64).flex_none().px(10).py(8).gap(3).rounded(10).cursor_pointer()
-      .border_1().border_color(t.border).bg(t.raised).hover(s => s.border_color(t.input).bg(t.hover))
+      .border_1().border_color(voiced ? voiceColor(t, 0.45) : t.border).bg(voiced ? voiceColor(t, 0.08) : t.raised)
+      .hover(s => s.border_color(voiced ? voiceColor(t, 0.7) : t.input).bg(voiced ? voiceColor(t, 0.14) : t.hover))
       .tooltip(preview)
       .on_click((_e, cx) => this.unfoldPaste(n, cx))
       .child(h_flex().gap(6).items_center().pr(18)
-        .child(icon("file-text", 12, t.accent))
-        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child("Pasted text"))
+        .child(icon(voiced ? "mic" : "file-text", 12, voiced ? voiceColor(t) : t.accent))
+        .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child(voiced ? "Dictated text" : "Pasted text"))
         .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(`#${n}`)))
       .child(div().w_full().truncate().font_family(mono()).text_size(10.5).text_color(t.muted).child(first))
       .child(div().font_family(mono()).text_size(10.5).text_color(t.dim).child(`${lines} line${lines === 1 ? "" : "s"} · ${size}`))
@@ -474,6 +563,24 @@ export class Composer {
         .hover(s => s.border_color(t.input))
         .tooltip("Remove this paste")
         .on_click((_e, cx) => { cx.stop_propagation(); this.dropPaste(n, cx); })
+        .child(icon("close", 10, t.muted)));
+  }
+
+  /** A dictated span as a chip beside the pastes: its number and length; a click selects it, × takes it out. */
+  dictationChip(t, d, i) {
+    const words = d.text.trim().split(/\s+/).filter(Boolean).length, tint = voiceColor(t);
+    const tip = `${d.text.length > 600 ? `${d.text.slice(0, 600)}…` : d.text}\n\nDictated · click to select it in the box`;
+    return h_flex().id(`dictation-${d.id}`).h(30).flex_none().pl(10).pr(5).gap(7).items_center().rounded(9).cursor_pointer()
+      .border_1().border_color(voiceColor(t, 0.45)).bg(voiceColor(t, 0.1)).hover(s => s.bg(voiceColor(t, 0.18)))
+      .tooltip(tip)
+      .on_click(() => this.selectDictation(d.id))
+      .child(icon("mic", 12, tint))
+      .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child("Dictated"))
+      .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(`#${i + 1} · ${words} word${words === 1 ? "" : "s"}`))
+      .child(div().id(`dictation-remove-${d.id}`).size(20).flex().items_center().justify_center().rounded(5).cursor_pointer()
+        .hover(s => s.bg(voiceColor(t, 0.22)))
+        .tooltip("Remove this dictated text")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dropDictation(d.id, cx); })
         .child(icon("close", 10, t.muted)));
   }
 
@@ -547,6 +654,8 @@ export class Composer {
     const raw = preset ? "" : this.input.value();
     const t = target(), typed = preset ?? this.expandPastes(raw).trim(), attached = preset ? [] : this.attachments.slice();
     if (!t || (!typed && !attached.length) || this.host.sending) return;
+    // Read before the box is cleared, which drops its dictated ranges.
+    const dictated = raw ? this.dictatedPieces(raw) : [];
     this.host.sending = true;
     this.hint = ""; this.hintToken++;
     if (!preset) {
@@ -557,8 +666,9 @@ export class Composer {
     }
     cx.notify();
     const owner = this.host.key;
-    // Its folded pastes are remembered, so the message's bubble folds them too (ui/rows.js).
+    // Its folded pastes are remembered, so the message's bubble folds them too (ui/rows.js), and so is what was dictated.
     if (raw) recordSent(owner, Object.values(this.pastesFor(raw, owner)), shared, setShared);
+    if (dictated.length) recordVoice(owner, typed, dictated, shared, setShared);
     if (typed && t.status !== "blocked" && !typed.startsWith("/")) this.host.showPending(owner, typed, attached.filter(a => a.rel).map(a => a.rel));
     const restore = () => {
       this.host.dropPending(owner, typed);
@@ -632,7 +742,7 @@ export class Composer {
    */
   delivered(t, attached, placed, cx) {
     const m = this.pastes(), still = new Set(referenced(this.input.value()));
-    for (const n of [...m.keys()]) if (!still.has(n)) m.delete(n);
+    for (const n of [...m.keys()]) if (!still.has(n)) { m.delete(n); this.voice().pastes.delete(n); }
     this.mirror = { session: sessionOf(t), sig: "\u0000", images: [], paths: [], pasted: "", textBox: "", box: "", foreign: false };
     this.keepSent(attached, placed, t, cx);
     this.host.list.follow();
@@ -656,6 +766,7 @@ export class Composer {
     const menu = this.menu.render(t, active) ?? this.routes.menu(t, active);
     const plan = menu ? null : this.routes.plan(t, active);
     const tags = this.routes.chips(t, active);
+    const dictations = this.dictations();
     // Tab is ours only while a menu is open (the skill menu or the # menu); → only while tags are suggested. Then the
     // box carries HerdrChatTab / HerdrChatTags and keys.js's binding matches; otherwise the textarea's own key runs.
     // Tab also takes the agent's suggested next prompt while the empty box shows it, as Tab does in Claude Code itself.
@@ -665,6 +776,9 @@ export class Composer {
     return v_flex().w_full().max_w(COLUMN).gap(6).relative()
       .when(Boolean(menu), el => el.child(menu))
       .when(Boolean(plan), el => el.child(plan))
+      // Dictated text: its chips sit above the box, one per dictation, until the message is sent.
+      .when(dictations.length > 0, el => el.child(h_flex().w_full().flex_wrap().gap(8).px(4)
+        .children(dictations.map((d, i) => this.dictationChip(t, d, i)))))
       .child(h_flex().id("composer-box").w_full().pl(16).pr(8).py(8).gap(8).items_end().rounded(18).border_1().border_color(this.focused ? t.accent : t.input)
         .bg(this.host.backdropShown ? `${t.surface.slice(0, 7)}a6` : t.surface)
         .child(v_flex().flex_1().min_w(0)

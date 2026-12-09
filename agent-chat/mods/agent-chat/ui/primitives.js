@@ -82,3 +82,9 @@ export function checkbox(t, checked) {
     .border_color(checked ? t.accent : t.dim).bg(checked ? t.accent : t.background)
     .text_size(9).text_color(t.background).child(checked ? "✓" : "");
 }
+
+/** The colour dictated text is marked in (the theme's magenta), and the same with `alpha` (0..1) when it's a hex colour. */
+export function voiceColor(t, alpha = 1) {
+  const c = t.ansi5 || t.accent;
+  return alpha < 1 && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7) + Math.round(alpha * 255).toString(16).padStart(2, "0") : c;
+}

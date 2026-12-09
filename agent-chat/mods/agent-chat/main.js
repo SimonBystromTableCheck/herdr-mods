@@ -21,6 +21,7 @@ import { designPx, zoomProbe } from "./measure.js";
 import { ChatList, NAV_LANE } from "./components/chat-list.js";
 import { AgentIndex } from "./components/agent-index.js";
 import { splitSent, sentPastes } from "./model/pastes.js";
+import { sentVoice } from "./model/voice.js";
 import { previewFile } from "./images.js";
 import { agentsParts } from "./ui/agents-card.js";
 import { QuestionCard } from "./components/question-card.js";
@@ -1075,7 +1076,7 @@ export default class HerdrChat extends View {
       waitsFor: m => m.kind === "diagram" && diagramFor(m.text, t).state === "queued",
       row: m => row(m, { t, open: this.reader.session.open, width: this.width, gutter, sent: this.composer.sent, machine: active?.machine, copied: this.copied, notesSent: this.sentNote,
         repo: this.git.repoFor(active?.cwd), runs: this.agentRuns, routes: this.routeTelemetry, working, tags: this.composer.routes.tags,
-        agentActions: this.agentActions, sentPastes: sentPastes(this.key, shared),
+        agentActions: this.agentActions, sentPastes: sentPastes(this.key, shared), sentVoice: sentVoice(this.key, shared),
         sendQueued: this.composer.canSendQueued() ? cx => this.composer.sendQueued(cx) : null }),
       onItemClick: (key, cx) => {
         const row = rows.find(r => r.key === key);

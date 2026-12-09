@@ -1,6 +1,6 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
-import { COLUMN, icon, mono, disclosure, bubble, clock } from "./primitives.js";
+import { COLUMN, icon, mono, disclosure, bubble, clock, voiceColor } from "./primitives.js";
 import { tokens } from "../model/runs-with.js";
 import { SENT_DIR, previewFile } from "../images.js";
 import { KINDS, STEP, summary, stepText, webUrl } from "../model/transcript.js";
@@ -11,6 +11,7 @@ import { receiptView } from "./receipt.js";
 import { errorPhase, describeError } from "../model/api-error.js";
 import { thumbFor } from "../thumbs.js";
 import { splitSent } from "../model/pastes.js";
+import { voiceSpans } from "../model/voice.js";
 
 /** Tooltip text wrapped to about `n` characters a line (a tooltip can't be given a width). */
 function wrapTip(s, n = 64) {
@@ -513,6 +514,20 @@ function pastedBody(t, m, parts, unfolded) {
   }).filter(Boolean));
 }
 
+/** A partly dictated message: its markdown with the dictated spans underlaid in the voice colour. */
+function voiceBody(t, m, voice) {
+  const source = m.text.replace(/\r\n?/g, "\n");
+  return voice.spans.reduce((v, s) => v.highlight_range(s.start, s.end, voiceColor(t, 0.2)),
+    TextView.markdown(`body-${m.key}-voice`, source).raw_html(false).selectable(true));
+}
+
+/** The line under a sent bubble that was dictated, wholly or in part. */
+function voiceNote(t, whole) {
+  return h_flex().w_full().justify_end().pr(6).gap(4).items_center().text_size(11).text_color(t.dim)
+    .child(icon("mic", 11, voiceColor(t)))
+    .child(whole ? "Dictated" : "Partly dictated");
+}
+
 /** A message: the person's in a bubble (its images above it), the agent's as plain markdown across the column. */
 const kTokens = n => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 
@@ -544,18 +559,23 @@ function compactRow(m, { t, open }) {
       .child(markdown(`compact-body-${m.key}`, m.summary, t))));
 }
 
-function messageRow(m, { t, width, sent, machine, sendQueued, repo, tags, routes, sentPastes, open }) {
+function messageRow(m, { t, width, sent, machine, sendQueued, repo, tags, routes, sentPastes, sentVoice, open }) {
   if (m.role === "user") {
     const room = Math.min(620, Math.round(Math.min(COLUMN, (width ?? COLUMN) - 48) * 0.85));
     // A routed brief (model/runs.js) shows as its tags over the task; the route itself is the agents card's.
     // Long pastes sent from the box are folded to a chip, as they were in the box; a click on the bubble unfolds them.
     const parts = m.text ? splitSent(m.text, sentPastes) : null;
-    const body = !m.text ? null : parts ? pastedBody(t, m, parts, Boolean(open?.[m.key])) : markdown(`body-${m.key}`, m.text, t);
+    // Dictated in the box (model/voice.js): partly dictated text is underlaid where it was dictated, and the bubble says so.
+    const voice = m.text ? voiceSpans(m.text, sentVoice) : null;
+    const whole = voice && voice.share >= 0.9;
+    const body = !m.text ? null : parts ? pastedBody(t, m, parts, Boolean(open?.[m.key]))
+      : voice && !whole && !/^(```|~~~)/m.test(m.text) ? voiceBody(t, m, voice) : markdown(`body-${m.key}`, m.text, t);
     // With a route id, a strip under it says what the route telemetry saved: the lead, the subagents, the verdict.
     const strip = m.route?.id && m.phase !== "queued" ? routeStatus(t, m.route, routes?.get(m.route.id)) : null;
     const routed = m.route ? bubble(t, room, v_flex().child(routeTags(t, m.route, tags)).when(Boolean(body), el => el.child(body))) : null;
-    const text = routed ? (strip ? v_flex().w_full().gap(4).child(routed).child(h_flex().w_full().justify_end().child(strip)) : routed)
+    const said = routed ? (strip ? v_flex().w_full().gap(4).child(routed).child(h_flex().w_full().justify_end().child(strip)) : routed)
       : body ? bubble(t, room, body) : null;
+    const text = said && voice ? v_flex().w_full().gap(3).child(said).child(voiceNote(t, whole)) : said;
     // Queued in the agent, not yet delivered: dimmed, with a caption, until the log has it as a message. Where the
     // agent has a chord for it (Claude Code: ctrl+x ctrl+s), "Send now" presses it.
     if (m.phase === "queued") return v_flex().w_full().gap(2)
