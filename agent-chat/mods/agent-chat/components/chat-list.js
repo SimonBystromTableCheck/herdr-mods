@@ -155,6 +155,38 @@ export class ChatList {
           .child(svg(`${ICONS}/arrow-down.svg`).size(14)))));
   }
 
+  /**
+   * The person scrolled toward history: the chat stays where they put it while the agent goes on, as a terminal does,
+   * until they scroll back to the end (tick) or press the arrow.
+   */
+  release(cx) {
+    if (this.settling || (!this.following && !this.needsScroll)) return;
+    this.following = false; this.needsScroll = false;
+    cx?.notify();
+  }
+
+  /** How far the end of the conversation is below what's on screen, in px; null before the list is laid out. */
+  gapBelow() {
+    try {
+      const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
+      return c.height > 0 ? c.height - (o.y + v.height) : null;
+    } catch { return null; }
+  }
+
+  /**
+   * Moved up by something other than the wheel (the scrollbar, a key) while a scroll to the end was waiting: the
+   * person's place wins. Only the person moves the list up; growing below or scrolling to the end never does. Returns
+   * the gap below (gapBelow).
+   */
+  noticeMoved(cx) {
+    const gap = this.gapBelow();
+    let y = null;
+    try { y = this.scroll.offset().y; } catch {}
+    if (y != null && this.lastY != null && !this.settling && y < this.lastY - 2 && gap != null && gap > 40) this.release(cx);
+    this.lastY = y;
+    return gap;
+  }
+
   /** Keeps the chat at its newest message. */
   follow(restart = false) {
     this.following = true;
@@ -164,13 +196,14 @@ export class ChatList {
 
   /** Another conversation is shown: hidden until its newest messages are measured and in view. */
   reset() {
-    this.needsScroll = false; this.settling = true; this.pendingCount = -1;
+    this.needsScroll = false; this.settling = true; this.pendingCount = -1; this.lastY = null;
     this.follow();
   }
 
   /** Back to Chat from elsewhere: to the newest message, hidden until it lands if anything changed. */
   revisit() {
     if (this.sig !== this.settledSig) this.settling = true;
+    this.lastY = null;
     this.follow(true);
   }
 
@@ -179,6 +212,7 @@ export class ChatList {
    * `above` (messages out of sight above) true to what's on screen.
    */
   tick(cx) {
+    const gap = this.noticeMoved(cx);
     if (this.following && this.needsScroll) {
       const drawn = this.laidOut >= this.lastAsk;
       // The timeout must not need `drawn`: a list that never reports a layout would stay hidden for good.
@@ -192,9 +226,12 @@ export class ChatList {
       return;
     }
     if (this.settling) { if (!this.isEmpty) this.follow(); return; }
-    const atBottom = this.isEmpty || this.rowCount === 0 || this.visibleEnd >= this.rowCount;
+    // Following starts again once the person is back at the end; it stops only when they scroll away (release), so
+    // a row growing below, before the list has caught up, never drops it.
+    const atBottom = this.isEmpty || this.rowCount === 0 || (gap != null ? gap <= 24 : this.visibleEnd >= this.rowCount);
+    const following = this.following || atBottom;
     const above = !this.isEmpty && this.visibleStart > 0;
-    if (atBottom !== this.following || above !== this.above) { this.following = atBottom; this.above = above; cx.notify(); }
+    if (following !== this.following || above !== this.above) { this.following = following; this.above = above; cx.notify(); }
   }
 
   /** The list's body and its off-screen measurer (null when nothing needs measuring). */
@@ -243,6 +280,7 @@ export class ChatList {
     this.pendingCount = near.filter(m => !(heightKey(m) in this.heights)).length + near.filter(waitsFor).length;
     this.sig = `${rows.length}:${sizes.reduce((a, b) => a + b, 0)}`;
     beforeScroll?.();
+    this.noticeMoved();
     if (this.needsScroll && this.following && this.pendingCount === 0 && rows.length) {
       this.scroll.scroll_to_bottom();
       this.needsScroll = false; this.settledSig = this.sig;
@@ -260,6 +298,8 @@ export class ChatList {
     const body = v_flex().relative().flex_1().min_h(0).when(this.settling, el => el.opacity(0))
       .on_size_change(size => { this.listH = designPx(size.height, zoom); })
       .on_mouse_move(e => { this.pointerX = designPx(e.local_position.x, zoom); })
+      // A wheel or trackpad move toward history lets go of the end at once, before the next measure asks for it again.
+      .on_scroll_wheel((e, cx) => { if ((e.delta?.y ?? 0) > 0.5) this.release(cx); })
       .child(v_virtual_list("herdr-chat-messages", rows.length + 1, [...sizes, TAIL], i => i < rows.length ? rows[i].key : "end-of-chat", range => {
         this.visibleStart = range.start; this.visibleEnd = range.end;
         this.laidOut = Date.now();

@@ -121,7 +121,8 @@ function shapeRows(raw) {
     const last = shaped[shaped.length - 1];
     const copy = { ...e.call };
     // A subagent's call keeps its tool_use id: the agents card (model/runs.js) finds the subagent by it.
-    if (copy.k === "agent" && e.id) copy.id = e.id;
+    // A shell call keeps it too: the commands card (ui/commands-card.js) finds its timing by it.
+    if ((copy.k === "agent" || copy.k === "shell") && e.id) copy.id = e.id;
     CALL_SOURCE.set(copy, e.call);
     if (last?.kind === "tools") last.calls.push(copy); else shaped.push({ kind: "tools", calls: [copy] });
   }

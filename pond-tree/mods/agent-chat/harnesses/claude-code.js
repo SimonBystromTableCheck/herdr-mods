@@ -23,5 +23,7 @@ export default {
   sendQueued: ["ctrl+x", "ctrl+s"],
   box: { style: "mark", mark: "❯", stopAtBlank: false },
   skills: { triggers: ["/"], invoke: "/", user: ["~/.claude/skills"], project: [".claude/skills"], skip: ["synced"] },
+  // The `@` file menu: picks go in as `@path` mentions, which Claude Code reads.
+  files: "mention",
   reader: "claude-code",
 };

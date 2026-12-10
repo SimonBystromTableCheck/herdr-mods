@@ -10,6 +10,8 @@ import { IMAGE_FILE, DOC_FILE, attachDir, attachName, ATTACH_DIR, keepSent, sent
 import { caretOf, lineMove } from "../model/caret.js";
 import { COLUMN, icon, mono, voiceColor } from "../ui/primitives.js";
 import { SkillMenu } from "./skill-menu.js";
+import { FileMenu } from "./file-menu.js";
+import { closeMention } from "../model/files.js";
 import { RouteBar } from "./route-bar.js";
 import { askDaemon } from "./session-reader.js";
 import { passKey, passKeys, passAction, bindComposerKeys } from "../keys.js";
@@ -52,6 +54,7 @@ export class Composer {
     this.input.on("paste_other", (_e, cx) => { if (Date.now() - (this.imagePasteAt ?? 0) > 800) this.pasteImage(cx); });
     bindComposerKeys(cx);
     this.menu = new SkillMenu(this);
+    this.files = new FileMenu(this);
     this.routes = new RouteBar(this, cx);
     this.attachments = []; this.drafts = new Map();
     // Long pastes folded to "[Pasted text #n +k lines]" in the box, per session (number → text), and the box's last value.
@@ -605,7 +608,7 @@ export class Composer {
 
   /** ↑ (dir -1) or ↓ (+1) in the reply box: the skill menu's selection while it's open. */
   lineKey(dir, cx) {
-    if (this.menu.move(target(), dir, cx) || this.routes.move(target(), dir, cx)) return;
+    if (this.menu.move(target(), dir, cx) || this.files.move(target(), dir, cx) || this.routes.move(target(), dir, cx)) return;
     const { start, end } = caretOf(this.input);
     const from = dir < 0 ? start : end;
     const goal = this.lineGoal && this.lineGoal.at === from ? this.lineGoal.column : null;
@@ -632,7 +635,7 @@ export class Composer {
     this.enterAt = Date.now();
     const v = this.input.value(), s = v.replace(/\r?\n$/, "");
     if (s !== v) this.input.set_value(s);
-    if (this.menu.accept(target(), cx)) return;
+    if (this.menu.accept(target(), cx) || this.files.accept(target(), cx)) return;
     if (this.routes.pick(target(), cx)) return;
     this.submit(cx);
   }
@@ -712,7 +715,7 @@ export class Composer {
             return;
           }
         }
-        const r = await sendMessage(t, withImages(t.harness, placed, typed), t.status === "blocked");
+        const r = await sendMessage(t, withImages(t.harness, placed, closeMention(t.harness.files, typed)), t.status === "blocked");
         if (r.code !== 0) throw new Error(r.stderr || "Send failed");
         if (t.harness.skills?.enterTwice && skillToken(typed, [t.harness.skills.invoke[0]])) { await cx.sleep(400); await pressKeys(t, ["enter"]); }
         this.delivered(t, attached, placed, cx);
@@ -763,14 +766,14 @@ export class Composer {
     // An empty box shows the agent's suggested next prompt; not while the card is up, where the box's dim text is the
     // blocked screen's own prompt ("Resend your message to try again"), not a suggestion.
     const hint = this.blank() && !this.host.card.shows(active) ? this.hint : "";
-    const menu = this.menu.render(t, active) ?? this.routes.menu(t, active);
+    const menu = this.menu.render(t, active) ?? this.files.render(t, active) ?? this.routes.menu(t, active);
     const plan = menu ? null : this.routes.plan(t, active);
     const tags = this.routes.chips(t, active);
     const dictations = this.dictations();
-    // Tab is ours only while a menu is open (the skill menu or the # menu); → only while tags are suggested. Then the
+    // Tab is ours only while a menu is open (the skill menu, the @ file menu or the # menu); → only while tags are suggested. Then the
     // box carries HerdrChatTab / HerdrChatTags and keys.js's binding matches; otherwise the textarea's own key runs.
     // Tab also takes the agent's suggested next prompt while the empty box shows it, as Tab does in Claude Code itself.
-    const canTab = Boolean(this.menu.view(active) || this.routes.view(active) || hint);
+    const canTab = Boolean(this.menu.view(active) || this.files.view(active) || this.routes.view(active) || hint);
     const canTags = this.routes.pending(active).length > 0;
     const context = `HerdrChatReply${canTab ? " HerdrChatTab" : ""}${canTags ? " HerdrChatTags" : ""}`;
     return v_flex().w_full().max_w(COLUMN).gap(6).relative()
@@ -795,13 +798,13 @@ export class Composer {
           .on_action("herdr_chat::LineUp", (_e, cx) => this.lineKey(-1, cx))
           .on_action("herdr_chat::LineDown", (_e, cx) => this.lineKey(1, cx))
           .on_action("herdr_chat::Accept", (_e, cx) => {
-            if (this.menu.accept(target(), cx) || this.routes.tab(target(), cx)) return;
+            if (this.menu.accept(target(), cx) || this.files.accept(target(), cx) || this.routes.tab(target(), cx)) return;
             if (this.hint && this.blank()) this.useHint(cx);
           })
           .on_action("herdr_chat::AcceptTags", (_e, cx) => this.rightKey(cx))
           // Chords keys.json gives the app (the leader's ctrl-a, alt-shift-up/down): run its binding, not the box's own.
           .when(true, el => passKeys().reduce((acc, k) => acc.on_action(passAction(k), () => passKey(k)), el))
-          .on_action("herdr_chat::Stop", (_e, cx) => { if (!this.menu.dismiss(target(), cx) && !this.routes.close(target(), cx)) this.host.stop(cx); })
+          .on_action("herdr_chat::Stop", (_e, cx) => { if (!this.menu.dismiss(target(), cx) && !this.files.dismiss(target(), cx) && !this.routes.close(target(), cx)) this.host.stop(cx); })
           .on_key_down((e, cx) => {
             // ctrl+x then ctrl+s, as in the agent's own terminal: its queued prompts go in now. Armed only while
             // something is queued, so ctrl+x keeps its usual meaning otherwise.

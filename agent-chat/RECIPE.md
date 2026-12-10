@@ -25,7 +25,7 @@ https://github.com/SimonBystromTableCheck/herdr-mods/tree/main/agent-chat". What
    (and `"lone": true` so a single pane gets it too). The ids must be exactly these: the mod switches
    with `layout.select {stack: "chat-view", child}`. On `pond-tree` (this repo) it already is.
 
-**Version:** 1.6.0 (see Changes at the end; also `"version"` in `mod.json`).
+**Version:** 1.8.1 (see Changes at the end; also `"version"` in `mod.json`).
 
 **Update:** tell your Herdr agent "update my herdr mods". It follows `UPDATE.md` from this repo, which
 checks `versions.json` and offers every newer version of the mods and layouts you have from here, with
@@ -42,10 +42,14 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
     person's messages as bubbles (with image thumbnails), replies as Markdown, code blocks with a copy
     button, mermaid diagrams drawn natively with Copy image / Copy code buttons, a row of folded tool
     steps per turn (click to open, each step with its command, diff or output), and under each reply a
-    copy button and a 112px **Send to Notes** button.
+    copy button and a 112px **Send to Notes** button. A turn's slow and background shell commands (tests,
+    builds, watchers) are pulled out of its tool steps into a **commands card**: "2 commands · 1 in the
+    background · 1 running", a line per command with its state, `background`/`watch` chip, exit code and
+    running time; a click opens it to show the command and its last 12 output lines (live for a background one).
   - **Status line**, 24px, 11.5px text: while working, a `accent` spark cycling `·✢✶✻✽` and the
     agent's activity ("Reading files…") with the turn's running time; after a turn, `✻ Worked for 3m
-    50s` in `dim`; a dot and "machine isn't answering · messages as of 14:02" with **Retry** when reads fail.
+    50s` in `dim`; while a shell command runs it says what instead ("Running vitest (background) 1m 12s ·
+    scout: rg 4s", the lead's commands and subagents' unfinished Bash steps), even after the turn ends; a dot and "machine isn't answering · messages as of 14:02" with **Retry** when reads fail.
     While Claude Code compacts, a pulsing gauge, "Compacting conversation" and a thin sweeping bar
     (with "context was full" for an automatic one) and how long it has taken.
     A question from the agent replaces it with the **question card** (below).
@@ -92,6 +96,19 @@ copy. Shared state (drafts, views, read positions) lives outside the mod folder 
   takes it out, and it follows edits around or inside the text until sending. A dictation long enough
   to fold shows as a "Dictated text" paste card instead. The sent bubble then says "Dictated" (90% or
   more of it) or "Partly dictated", with the dictated words underlaid.
+- **Files:** an `@` starting a word opens a file menu over the box: the agent's folder (`git ls-files -co
+  --exclude-standard`, else `rg --files`, else `find`, at most 20000, listed in the background and kept 30 s
+  while open), ranked by name prefix, name, path, then letters in order; a query with `/` lists under that
+  path first. ↑/↓ move, Enter or Tab inserts (`@path`, `@"path"` with spaces, Claude Code and OpenCode;
+  the bare path for Codex); a folder keeps the menu open for the next level. Esc closes it.
+- **Commands:** for Claude Code, `model/commands.py` reads the lead's Bash and Monitor calls, their
+  results and task notifications from the log, and tails background output files (every second while
+  something runs, 6 s otherwise). Background and watch commands always get a card; foreground ones once
+  they've run 3 s (or took 8 s). They also show as nodes in the pinned subagent timeline at the left
+  (`$` for a command, `BG` for a background one), folded to one line once done.
+- **Scrolling:** the chat follows new output only while it's at the end. Scrolling toward history (wheel,
+  trackpad or scrollbar) leaves it where it is while the agent goes on, as a terminal does; scrolling back
+  to the end, the ↓ button, or sending a message follows again.
 - **Skills:** typing the harness's trigger (`/`, `$` or `@`) opens a skill menu from its skill folders
   and the log; ↑/↓ move, Tab accepts, Esc closes.
 - **Compaction divider:** where Claude Code compacted the conversation, a rule with a pill in the
@@ -145,7 +162,8 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 - `main.js` (the chat, or a pane header when `props().pane` is set, or a diagram viewer dialog),
   `header.js`, `common.js` (views and the `chat-view` stack), `terminal-fix3.js` (agents, `hc`),
   `components/` (chat list, composer, question card, session reader, skill menu, diagram viewer),
-  `model/` (transcript, prompts, skills, runs-with), `ui/`, `harnesses/` (one adapter per program:
+  `model/` (transcript, prompts, skills, runs-with, `files.js` for the `@` menu, `commands.js` + `commands.py`
+  for the commands card), `components/file-menu.js`, `ui/commands-card.js`, `ui/`, `harnesses/` (one adapter per program:
   `claude-code`, `codex`, `pi`, `opencode`, with its image style, box, skills, modes and switch keys),
   `readers/*.py` in `manifest.json` order, `duck.js` (Pond's duck in native divs), `backdrop/`,
   `icons/*.svg`, helper scripts `input-box.py`, `prepare-image.sh/.ps1`, `copy-image.sh/.ps1`, `send.ps1`.
@@ -203,6 +221,13 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
   marked; pasting a VoiceInk result again while it's still on the clipboard counts as dictated. Chips
   live in memory (a reload or pulling the terminal's draft drops them); sent messages are remembered by
   a whitespace-free fingerprint in shared `herdr-chat.sent-voice`.
+- **Commands cards are drawn as agents-part rows** (virtual-list rows can't hold handlers; main.js hit-tests
+  clicks). Their height key is a per-row `sig` (output line count, live, folded), never the reader's version:
+  re-measuring every card each second overran the render limit and froze the list. A foreground command's
+  output only shows once Claude Code logs its result; only background ones have a live file to tail.
+- **Follow-the-end is released by the person only:** a wheel move up, or the offset moving up with more than
+  40 px below. New rows re-ask for a scroll to the end on every measure, so following must never be recomputed
+  as "not at the bottom" from a row that grew before the list caught up.
 - The diagram viewer opens this same mod as a dialog (`props` marks it); keep the folder name `agent-chat`.
 
 ## Done when
@@ -218,8 +243,26 @@ up in `$CLAUDE_CONFIG_DIR/skills` when that is set, else `~/.claude/skills`.
 - A mermaid block in a reply draws as a diagram; Copy code puts its source on the clipboard.
 - Send to Notes without the notes mod opens the install confirm.
 - A Codex, Pi or OpenCode tab also shows its conversation.
+- Typing `@mai` lists `main.js` first; Enter puts `@main.js ` in the box.
+- A background `sleep 20` in Claude Code shows a commands card "1 command · 1 in the background · 1 running",
+  the status line says "Running …", and it turns to a check with `exit 0` when it ends.
+- Scrolled up while the agent streams, the chat stays put; scrolling back to the end follows again.
 
 ## Changes
+
+### 1.8.1 (2026-12-10)
+
+- The chat no longer jumps to the end while you're scrolled up: it follows new output only while at the end, as a terminal does.
+
+### 1.8.0 (2026-12-10)
+
+- Commands card: a turn's slow and background shell commands (tests, builds, watchers) with their state, time, exit code and last output lines.
+- The status line says which command is running ("Running vitest (background) 1m 12s"), including subagents' and background ones after the turn.
+- Commands appear in the pinned subagent timeline beside the subagents.
+
+### 1.7.0 (2026-12-10)
+
+- `@` file menu: typing `@` lists the agent's folder (git, rg or find), ranked as you type; Enter or Tab inserts the path.
 
 ### 1.6.0 (2026-12-09)
 

@@ -14,5 +14,7 @@ export default {
   box: { style: "mark", mark: "›", stopAtBlank: true },
   skills: { triggers: ["$", "/"], invoke: "$", user: ["~/.codex/skills", "~/.agents/skills"], project: [".codex/skills", ".agents/skills"], skip: [], enterTwice: true },
   daemon: { thread: codexThread, choices: daemonChoices, reply: daemonReply },
+  // Codex's own `@` search puts the bare path in its box.
+  files: "path",
   reader: "codex",
 };

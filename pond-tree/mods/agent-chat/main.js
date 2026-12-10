@@ -1,7 +1,7 @@
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { set_theme, v_flex, h_flex, Popup } from "gpui-base";
 import { panes, focused, props, hc, run, exec, theme, shared, setShared, spaces, appHome, readTextFile, window as appWindow, nextCommand } from "herdr";
-import { switchTo, showView, shownView, adoptView, preferredView, sessionOf, chatKey, chatOn } from "./common.js";
+import { switchTo, showView, shownView, adoptView, preferredView, sessionOf, chatKey, chatOn, ICONS } from "./common.js";
 import { target, inputBox, interruptAgent, sendMessage, pressKeys, readScreen } from "./terminal-fix3.js";
 import { keyRows, splitCode, withCopyRows, stepRows, stepHasBody, withoutRetracted, foldNarration, withExtras, webUrl } from "./model/transcript.js";
 import { replyFromScreen } from "./model/screen-reply.js";
@@ -37,7 +37,10 @@ import { noticeTerminals } from "./opened.js";
 import { contextText, healthFill } from "./context-bar.js";
 import { withCatalog, refreshCatalog, profileOf, prettyModel, labelsOf, loadActiveProfile } from "./gateway.js";
 import { duck, duckMood } from "./duck.js";
-import { AgentRuns, withAgentCards, stopRequest } from "./model/runs.js";
+import { AgentRuns, withAgentCards, stopRequest, roleOf } from "./model/runs.js";
+import { CommandRuns, commandShort } from "./model/commands.js";
+import { withCommandCards, notableKey, commandsParts } from "./ui/commands-card.js";
+import { commandNames } from "./model/transcript.js";
 import { RouteTelemetry } from "./model/route-telemetry.js";
 import { RetryWatch } from "./model/retry.js";
 
@@ -91,6 +94,7 @@ export default class HerdrChat extends View {
     this.agentIndex = new AgentIndex();
     this.reader = new SessionReader(this);
     this.agentRuns = new AgentRuns();
+    this.commandRuns = new CommandRuns();
     this.routeTelemetry = new RouteTelemetry();
     this.card = new QuestionCard(this);
     this.composer = new Composer(this, cx);
@@ -134,17 +138,20 @@ export default class HerdrChat extends View {
       } else if (this.workingKey) { this.workingKey = ""; this.workingAt = 0; }
       // The status line's clock: redraw when the working turn's whole seconds change.
       const since = t?.status === "working" ? this.workingSince(t) : 0;
-      const tick = since > 0 ? Math.floor((Date.now() - since) / 1000) : null;
+      // Also while a background command runs with the agent idle: the strip and the card count its seconds.
+      const tick = since > 0 ? Math.floor((Date.now() - since) / 1000) : this.commandRuns.running(false).length ? Math.floor(Date.now() / 1000) : null;
       if (tick !== this.statusTick) { this.statusTick = tick; cx.notify(); }
       if (t?.app && /claude/i.test(t.app)) refreshCatalog(profileOf(t.address));
       if (chatKey(t) !== this.key || this.reader.needsFirstRead || this.composer.pendingDraft) this.refresh(cx);
       this.reader.noticeAgents(cx);
       this.composer.previewsFor(t, this.reader.session.messages, cx);
       if (chatKey(t) === this.key) this.agentRuns.tick(t, this.reader.session.path, this.reader.session.calls, t?.status === "working", cx);
+      if (chatKey(t) === this.key && t?.harness?.reader === "claude-code") this.commandRuns.tick(t, this.reader.session.path, t?.status === "working", cx);
       if (chatKey(t) === this.key) this.routeTelemetry.tick(t, this.reader.session.path, cx);
       // Claude Code retrying a failed request: only on its screen, so read it there while it works.
       this.retryWatch.tick(chatKey(t) === this.key ? t : null, this.key, appWindow()?.visible !== false, cx);
       this.composer.menu.warm(t, this.reader.session.path, cx);
+      this.composer.files.warm(t, cx);
       if (t) this.card.showPreview(cx, t);
       this.noticeVisit();
       const cue = this.reader.readCue();
@@ -417,8 +424,15 @@ export default class HerdrChat extends View {
           .child([retry.detail, retry.left > 0 ? `retrying in ${retry.left}s` : "retrying…", `attempt ${retry.attempt}/${retry.max}`,
             since > 0 ? duration((Date.now() - since) / 1000) : ""].filter(Boolean).join(" · ")));
     }
+    const runningNow = active ? this.runningLine(active.status === "working") : "";
     if (active?.status === "working") {
       const since = this.workingSince(active);
+      if (runningNow) return h_flex().id("running-line").w_full().max_w(COLUMN).h(24).pl(10).gap(6).items_center()
+        .tooltip(`${runningNow}\nTurn so far: ${since > 0 ? duration((Date.now() - since) / 1000) : "just started"}`)
+        .child(div().w(12).flex_none().flex().justify_center().child(svg(`${ICONS}/spinner.svg`).size(11).text_color(t.working).spin(1400)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(runningNow)
+        )
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(since > 0 ? duration((Date.now() - since) / 1000) : ""));
       return h_flex().w_full().max_w(COLUMN).h(24).pl(10).gap(5).items_center()
         .child(div().w(12).flex_none().flex().justify_center().text_size(13).text_color(t.accent).frames(SPARK, 120).child(SPARK[0]))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted)
@@ -427,6 +441,11 @@ export default class HerdrChat extends View {
             + (since > 0 ? ` · ${duration((Date.now() - since) / 1000)}` : "")
             + (cue === "checking" ? " · checking for new messages" : "")));
     }
+    // The agent is idle but a background command it started still runs: say so, since nothing else does.
+    if (runningNow) return h_flex().id("running-line").w_full().max_w(COLUMN).h(24).pl(10).gap(6).items_center()
+      .tooltip(`${runningNow}\nThe agent hears when it finishes.`)
+      .child(div().w(12).flex_none().flex().justify_center().child(svg(`${ICONS}/spinner.svg`).size(11).text_color(t.working).spin(1400)))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(runningNow));
     if (cue === "checking") return h_flex().w_full().max_w(COLUMN).h(24).pl(10).gap(5).items_center()
       .child(div().size(6).mx(3).rounded(3).flex_none().bg(t.accent).loop("opacity", { from: 0.25, to: 1, period: 900 }))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted)
@@ -550,6 +569,34 @@ export default class HerdrChat extends View {
     const out = withAgentCards(rows);
     this.agentCache = { rows, out };
     return out;
+  }
+
+  /** The rows with slow and background commands as commands cards (ui/commands-card.js), again when those change. */
+  commandRows(rows, working) {
+    const c = this.commandCache, key = notableKey(this.commandRuns, working);
+    if (c && c.rows === rows && c.key === key && c.working === working) return c.out;
+    const out = key ? withCommandCards(rows, this.commandRuns, working) : rows;
+    this.commandCache = { rows, key, working, out };
+    return out;
+  }
+
+  /**
+   * What's running now, for the status line: the lead's commands (oldest first) and each subagent's command in flight,
+   * as "vitest (background) 1m 12s"; "" when none is.
+   */
+  runningLine(working) {
+    const now = Date.now() / 1000, bits = [];
+    for (const c of this.commandRuns.running(working)) {
+      const secs = c.at ? now - c.at : 0;
+      bits.push(`${commandShort(c)}${c.bg ? " (background)" : c.mon ? " (watch)" : ""}${secs >= 1 ? ` ${duration(secs)}` : ""}`);
+    }
+    for (const a of this.agentRuns.byId.values()) {
+      const s = a.steps?.at(-1);
+      if (a.finished || a.stopped || !s || s.done || !/^(Bash|PowerShell)$/.test(s.n)) continue;
+      const secs = s.at ? now - s.at : 0;
+      bits.push(`${roleOf(a.type)}: ${commandNames(s.a).slice(0, 2).join(", ") || s.a.slice(0, 30)}${secs >= 1 ? ` ${duration(secs)}` : ""}`);
+    }
+    return bits.length ? `Running ${bits.join(" · ")}` : "";
   }
 
   splitRows(messages, working) {
@@ -1036,7 +1083,7 @@ export default class HerdrChat extends View {
     const working = active?.status === "working";
     // One answer to whether the question card shows: it, the git buttons, the plan strip and the jump button agree.
     const cardShown = this.card.shows(active);
-    const rows = [...this.agentRows(this.splitRows([...this.withPending(this.withScreenReply(shown.rows)), ...queuedRows], working))]
+    const rows = [...this.commandRows(this.agentRows(this.splitRows([...this.withPending(this.withScreenReply(shown.rows)), ...queuedRows], working)), working)]
       .filter(r => (r.kind !== "files" || shared("workflow.files-row") !== false)
         && (r.kind !== "web" || shared("workflow.web-chips") !== false));
     if (this.note) rows.push({ kind: "note", text: this.note });
@@ -1055,7 +1102,8 @@ export default class HerdrChat extends View {
     rows.splice(0, rows.length, ...expanded);
     // An agents card goes into the list as its parts (ui/agents-card.js), so each clickable piece has a key of its own.
     const cardCtx = { t, open: this.reader.session.open, working, runs: this.agentRuns, tags: this.composer.routes.tags, agentActions: this.agentActions, flash: this.agentIndex.flashKey() };
-    rows.splice(0, rows.length, ...rows.flatMap(r => r.kind === "agents" ? agentsParts(r, cardCtx) : [r]));
+    const commandCtx = { t, open: this.reader.session.open, working, runs: this.commandRuns, expanded: this.agentRuns.expanded };
+    rows.splice(0, rows.length, ...rows.flatMap(r => r.kind === "agents" ? agentsParts(r, cardCtx) : r.kind === "commands" ? commandsParts(r, commandCtx) : [r]));
     // The navigator (chat-list.js) floats 14 px in from the right and is 34 px wide. Once the centred column's side margin
     // can't hold it, the column keeps a lane on the right for it, always (not only while it shows), so rows never reflow.
     const width = Math.floor(this.width);
@@ -1072,7 +1120,7 @@ export default class HerdrChat extends View {
     const { body, measure } = this.list.render(cx, {
       rows, empty, t, inner, gutter, zoom: this.zoom, beforeScroll: () => this.noticeVisit(),
       // An agents card grows as its subagents report back: measured again whenever what's read of them changes.
-      heightKey: m => `${m.key}${this.reader.session.open[m.key] ? ":open" : ""}${m.kind === "message" && m.images?.length ? `:${m.images.map(p => (previewFile(this.composer.sent, p, active?.machine) ? 1 : 0)).join("")}` : ""}${m.kind === "diagram" ? `:${diagramFor(m.text, t).state}` : ""}${m.kind === "tools" ? `:${thumbsKey(m.calls, active?.machine)}` : ""}${m.kind === "web" ? `:${inner}` : ""}${m.kind === "agents-part" ? `:${this.agentRuns.version}:${working ? "w" : ""}:${this.reader.session.open[m.card.key] ? "o" : ""}` : ""}${m.route?.id || m.receipt ? `:${this.routeTelemetry.version}` : ""}`,
+      heightKey: m => `${m.key}${this.reader.session.open[m.key] ? ":open" : ""}${m.kind === "message" && m.images?.length ? `:${m.images.map(p => (previewFile(this.composer.sent, p, active?.machine) ? 1 : 0)).join("")}` : ""}${m.kind === "diagram" ? `:${diagramFor(m.text, t).state}` : ""}${m.kind === "tools" ? `:${thumbsKey(m.calls, active?.machine)}` : ""}${m.kind === "web" ? `:${inner}` : ""}${m.kind === "agents-part" ? (m.card.kind === "commands" ? `:${m.sig}` : `:${this.agentRuns.version}:${working ? "w" : ""}:${this.reader.session.open[m.card.key] ? "o" : ""}`) : ""}${m.route?.id || m.receipt ? `:${this.routeTelemetry.version}` : ""}`,
       waitsFor: m => m.kind === "diagram" && diagramFor(m.text, t).state === "queued",
       row: m => row(m, { t, open: this.reader.session.open, width: this.width, gutter, sent: this.composer.sent, machine: active?.machine, copied: this.copied, notesSent: this.sentNote,
         repo: this.git.repoFor(active?.cwd), runs: this.agentRuns, routes: this.routeTelemetry, working, tags: this.composer.routes.tags,

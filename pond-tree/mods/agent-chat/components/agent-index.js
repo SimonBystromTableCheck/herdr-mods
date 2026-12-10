@@ -8,7 +8,7 @@ import { icon, mono } from "../ui/primitives.js";
 const TIMELINE_W = 200, TIMELINE_ROOM = TIMELINE_W + 28;
 const PEEK_W = 44, DRAWER_W = 200;
 const FLASH_MS = 1200;
-const ABBR = { scout: "SC", task: "TK", sonic: "SN", reviewer: "RV", security: "SE", plan: "PL" };
+const ABBR = { scout: "SC", task: "TK", sonic: "SN", reviewer: "RV", security: "SE", plan: "PL", cmd: "$", bg: "BG" };
 
 const tint = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0") : c);
 const ago = start => {
@@ -19,7 +19,7 @@ const ago = start => {
 const live = st => st === "running" || st === "stopping";
 
 function roleColor(t, role) {
-  return { scout: t.ansi4, reviewer: t.ansi7, security: t.blocked, sonic: t.ansi5, plan: t.ansi2, task: t.accent }[role] ?? t.muted;
+  return { scout: t.ansi4, reviewer: t.ansi7, security: t.blocked, sonic: t.ansi5, plan: t.ansi2, task: t.accent, cmd: t.ansi6, bg: t.ansi3 }[role] ?? t.muted;
 }
 
 function stateIcon(t, state, size = 13) {
@@ -31,7 +31,8 @@ function stateIcon(t, state, size = 13) {
   return div().size(size - 1).flex_none().rounded(7).border_1().border_dashed().border_color(t.input);
 }
 
-const word = (it) => it.state === "running" ? `running${it.secs ? ` ${Math.round(it.secs)}s` : ""}` : it.state;
+const secs = s => (s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`);
+const word = (it) => it.state === "running" ? `running${it.secs ? ` ${secs(it.secs)}` : ""}` : it.state;
 
 /**
  * The chat's subagents, pinned beside the transcript so they never need scrolling to: a timeline in the left gutter
@@ -58,6 +59,8 @@ export class AgentIndex {
       if (!g) { g = { key: r.card.key, head: null, headAt: i, items: [] }; byCard.set(r.card.key, g); out.push(g); }
       if (r.head) { g.head = r.head; g.headAt = i; }
       if (r.agent) g.items.push({ ...r.agent, at: i, key: r.key });
+      // A folded commands card: its commands, all pointing at its head.
+      for (const a of r.agents ?? []) g.items.push({ ...a, at: i, key: `${r.key}~${a.id}` });
     });
     return out.filter(g => g.items.length);
   }
@@ -128,13 +131,15 @@ export class AgentIndex {
           .child(stateIcon(t, it.state, 12));
       };
       const fold = this.folded(g);
+      // Finished commands take one line, the head with a check: they're many, and only running or failed ones need more.
+      if (fold && g.head?.kind === "commands") return v_flex().w_full().mb(8).child(head.child(stateIcon(t, "done", 11)));
       return v_flex().w_full().gap(4).mb(12)
         .child(head)
         .child(v_flex().ml(22).gap(4)
           .when(fold, el => el.child(h_flex().id(`agent-index-fold-${gi}`).h(24).px(8).gap(7).items_center().rounded(12).border_1()
-            .border_color(t.border).cursor_pointer().hover(s => s.bg(t.hover)).tooltip("All back: show them")
+            .border_color(t.border).cursor_pointer().hover(s => s.bg(t.hover)).tooltip(g.head?.kind === "commands" ? "All done: show them" : "All back: show them")
             .on_click((_e, cx) => { this.expanded.add(g.key); cx.notify(); })
-            .child(div().flex_1().font_family(mono()).text_size(11).text_color(t.ansi2 ?? t.accent).child(`${g.items.length} back`))
+            .child(div().flex_1().font_family(mono()).text_size(11).text_color(t.ansi2 ?? t.accent).child(`${g.items.length} ${g.head?.kind === "commands" ? "done" : "back"}`))
             .child(stateIcon(t, "done", 12))))
           .when(!fold, el => el.children(g.items.map(pill))));
     };
@@ -175,7 +180,7 @@ export class AgentIndex {
           .child(v_flex().w(PEEK_W - 1).flex_none().gap(3).items_center().justify_center()
             .child(stateIcon(t, "done", 14))
             .child(div().font_family(mono()).text_size(9).font_semibold().text_color(t.ansi2 ?? t.accent).child(`×${g.items.length}`)))
-          .child(div().px(8).text_size(11.5).text_color(t.ansi2 ?? t.accent).child(`${g.items.length} back · show`))))
+          .child(div().px(8).text_size(11.5).text_color(t.ansi2 ?? t.accent).child(`${g.items.length} ${g.head?.kind === "commands" ? "done" : "back"} · show`))))
         .when(!fold, el => el.children(g.items.map((it, i) => row(g, it, i, gi))));
     };
     return h_flex().absolute().left(0).bottom(14)

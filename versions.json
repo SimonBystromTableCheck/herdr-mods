@@ -93,7 +93,7 @@
       "path": "pond-usage/mods/pond-usage"
     },
     "agent-chat": {
-      "version": "1.6.0",
+      "version": "1.8.1",
       "item": "agent-chat",
       "path": "agent-chat/mods/agent-chat"
     },
@@ -135,7 +135,7 @@
       ]
     },
     "pond-tree": {
-      "version": "1.2.3",
+      "version": "1.2.4",
       "item": "pond-tree",
       "path": "pond-tree/layouts/pond-tree.json",
       "mods": [
